@@ -14,8 +14,10 @@ self.addEventListener('activate', e => {
 // the page: ask the site quickly (only the changes come down); if it is slow or there is no internet, open the saved copy right away
 function page(e) {
   let gaveSaved = false;
+  // the game asks for a fresh copy with ?u=… : ask the site with that mark too, so no stale copy on the way is reused
+  const want = new URL(e.request.url).searchParams.get('u'), SRC = want ? HOME + '?u=' + encodeURIComponent(want) : HOME;
   const sig = r => r ? [r.headers.get('etag'), r.headers.get('last-modified'), r.headers.get('content-length')].join('|') : '';
-  const net = fetch(HOME, { cache: 'no-cache' }).then(async r => {
+  const net = fetch(SRC, { cache: want ? 'reload' : 'no-cache' }).then(async r => {
     if (r && r.ok) {
       const c = await caches.open(SHELL), old = await c.match(HOME), changed = !old || sig(old) !== sig(r);
       await c.put(HOME, r.clone());
