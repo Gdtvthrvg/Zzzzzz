@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261201144804">
+<meta name="rpmx-build" content="20261201200109">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10110,7 +10110,10 @@ class Vehicle {
       const tw = this.st ? this.st.tires[W.indexOf(w)] : null;
       const mu = (w.front ? this.muF : this.muR) * (surf === 'sand' ? 0.66 : surf === 'dirt' ? 0.78 : 1.0) * (tw ? (tw.flat ? 0.72 : (1 - tw.wear * 0.25) * (tw.psi !== undefined ? (surf === 'sand' ? 1 + clamp((30 - tw.psi) / 14, 0, 1) * 0.32 - clamp((tw.psi - 34) / 10, 0, 1) * .1 : clamp(1 - Math.abs(tw.psi - 32) * 0.012, 0.72, 1.02)) : 1)) : 1) * (surf === 'sand' && this.sink ? 1 - this.sink * 0.6 : 1) * (surf === 'asphalt' && world && world.wet ? 1 - world.wet * 0.24 : 1);
       const defl = tw && tw.psi !== undefined ? clamp((30 - tw.psi) / 14, 0, 1) : 0;
-      const rr = surf === 'sand' ? 0.055 + (this.sink || 0) * 0.5 * (1 - defl * 0.5) : 0.013;
+      // soft dune sand: a hard (full) tyre cuts in and ploughs, a let-down tyre floats on top
+      const softW = surf === 'sand' && world && world.softAt ? world.softAt(gx, gz) : 0, full = 1 - defl;
+      w.soft = softW;
+      const rr = surf === 'sand' ? 0.055 + softW * 0.1 * full + (this.sink || 0) * 0.5 * (1 - defl * 0.5) : 0.013;
       // relaxed slip (stable at low speed)
       const vref = Math.max(Math.abs(uLong), 1.2);
       const sx = 0.32, sy = 0.55;
@@ -10125,7 +10128,7 @@ class Vehicle {
         const loadSens = 1 - 0.07 * (w.Fz / (m * G / 4) - 1);
         const shape = Math.sin(1.36 * Math.atan(2.28 * sN));
         const slideDrop = 1 - (1 - (w.front ? this.slideF : this.slideR)) * clamp((Math.hypot(w.w * w.r - uLong, uLat) - 2) / 10, 0, 1); // rubber friction falls with sliding speed
-        const F = mu * loadSens * slideDrop * w.Fz * shape;
+        const F = mu * (1 - softW * 0.24 * full) * loadSens * slideDrop * w.Fz * shape;
         Fx = F * nx / sN; Fy = -F * ny / sN;
       }
       // rolling resistance
@@ -10268,8 +10271,11 @@ class Vehicle {
         const tw = this.st && this.st.tires, defl = tw ? tw.reduce((a, t) => a + clamp((30 - (t.psi === undefined ? 32 : t.psi)) / 14, 0, 1), 0) / 4 : 0, sp = Math.hypot(this.vx, this.vz);
         this.sink = this.sink || 0;
         // spinning on the spot digs in; any real forward/back movement climbs out
-        if (soft > .04 && spin > 2.2 && sp < 6) this.sink += dt * .1 * soft * (1 - defl * .6) * (this.awd ? .6 : 1) * (this.lowMul > 1 ? .7 : 1) * (this.diffLock ? .7 : 1) * Math.min(2, (spin - 2.2) / 3 + .3);
-        else if (spin <= 2.2 && sp > .15) this.sink -= dt * .15 * (1 + defl) * (this.awd ? 1.4 : 1) * Math.min(1, sp / 1.0);
+        // full tyres dig in much sooner (less wheelspin is enough) and faster; let down (16) they float
+        const full = 1 - defl, sT = 2.2 - full * 1.3, k = (this.awd ? .6 : 1) * (this.lowMul > 1 ? .7 : 1) * (this.diffLock ? .7 : 1);
+        if (soft > .04 && spin > sT && sp < 6) this.sink += dt * .1 * soft * (1 - defl * .7) * (1 + full * 1.2) * k * Math.min(2, (spin - sT) / 3 + .3);
+        else if (soft > .04 && full > .5 && thr > .3 && sp < 3) this.sink += dt * .045 * soft * full * k;   // heavy car on hard tyres pushing slowly: the sand gives way under it
+        else if (spin <= sT && sp > .15) this.sink -= dt * .15 * (1 + defl * 1.5) * (this.awd ? 1.4 : 1) * Math.min(1, sp / 1.0) * (1 - full * soft * .5);
         if (sp > 5) this.sink -= dt * .15;
         if (world.ladderAt) { let onL = 0; for (const w of W) if (world.ladderAt(w.gx, w.gz)) onL++; if (onL) this.sink -= dt * .35 * onL / 4; }   // on the sand ladders the tyres climb out
         this.sink = clamp(this.sink, 0, 1);
@@ -11294,7 +11300,7 @@ class DesertWorld extends World {
     const cv = document.createElement('canvas'); cv.width = cv.height = 256; const x = cv.getContext('2d'), im = x.createImageData(256, 256);
     for (let y = 0; y < 256; y++) for (let xx = 0; xx < 256; xx++) { const r = Math.sin((y + Math.sin(xx * .05) * 6) * .35) * 10 + (Math.random() - .5) * 26, o = (y * 256 + xx) * 4; im.data[o] = 228 + r; im.data[o + 1] = 222 + r; im.data[o + 2] = 214 + r; im.data[o + 3] = 255; }
     x.putImageData(im, 0, 0); const tex = new THREE.CanvasTexture(cv); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(1, 1); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = Math.min(8, this.maxAniso);
-    const uv = new Float32Array(NX * NX * 2); for (let k = 0; k < NX * NX; k++) { uv[k * 2] = pos[k * 3] / 6; uv[k * 2 + 1] = pos[k * 3 + 2] / 6; } g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const uv = new Float32Array(NX * NX * 2); for (let k = 0; k < NX * NX; k++) { uv[k * 2] = pos[k * 3] / 6; uv[k * 2 + 1] = pos[k * 3 + 2] / 6; } g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); this.tcol = col; this.ttex = tex;
     const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, map: tex, roughness: .97, metalness: 0 })); ground.receiveShadow = true; S.add(ground); this.ground = ground;
     // desert shrubs (arfaj) and a few rocks
     try {
@@ -11313,6 +11319,9 @@ class DesertWorld extends World {
     return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
   }
   heightAt(x, z) { return this.terrainAt(x, z); }
+  // the ground colour at a spot (for the tyre ruts, so they match the sand around them)
+  colorAt(x, z, out) { const i = Math.max(0, Math.min(this.NX - 1, Math.round((x - this.x0) / this.sq))), j = Math.max(0, Math.min(this.NX - 1, Math.round((z - this.z0) / this.sq))), k = (j * this.NX + i) * 3, C = this.tcol;
+    return out.setRGB(C[k], C[k + 1], C[k + 2]); }
   // sand ladders (الصاجات) lying on the sand
   ladderAt(x, z) {
     const L = this.lads; if (!L || !L.length) return false;
@@ -11457,13 +11466,15 @@ const DSR = {
   },
   tracks(sink) {
     const W = Game.world, v = Game.veh; if (!W || !W.scene || !v) return;
-    if (!this._tr || this._tr.mesh.parent !== W.scene) { if (this._tr) this._tr.mesh.removeFromParent(); this._tr = new SandTracks(W.scene, 5000); }
+    if (!this._tr || this._tr.mesh.parent !== W.scene) { if (this._tr) this._tr.mesh.removeFromParent(); this._tr = new SandTracks(W.scene, 5000, W); }
     const c = Math.cos(v.yaw), s = Math.sin(v.yaw);
     v.wheels.forEach((w, i) => { if (w.gx === undefined || SIM.walking) return this._tr.cut(i);
       const g = W.terrainAt(w.gx, w.gz); if ((w.Fz !== undefined && w.Fz < 60) || w.surf !== 'sand') return this._tr.cut(i);   // in the air or on the ladders: no track
       // softer sand and a deflated or sunk tyre leave a deeper, wider groove
-      const soft = W.softAt(w.gx, w.gz), tw = v.st && v.st.tires && v.st.tires[i], defl = tw && !tw.flat ? Math.max(0, Math.min(1, (30 - tw.psi) / 14)) : 0, st = .55 + soft * .25 + (sink || 0) * .4 + Math.min(.2, (w.slipV || 0) / 30);
-      this._tr.add(i, w.gx, w.gz, g, .3 + defl * .08 + (sink || 0) * .06, st); });
+      // a full tyre on soft sand cuts a narrow deep rut; a let-down tyre leaves a wide shallow one
+      const soft = W.softAt(w.gx, w.gz), tw = v.st && v.st.tires && v.st.tires[i], defl = tw && !tw.flat ? Math.max(0, Math.min(1, (30 - tw.psi) / 14)) : 0, full = 1 - defl;
+      const dep = Math.min(1.4, (.25 + soft * .5) * (.45 + full * .75) + (sink || 0) * .7 + Math.min(.25, (w.slipV || 0) / 25));
+      this._tr.add(i, w.gx, w.gz, g, .28 + defl * .12, dep); });
   },
   // sand piled around the tyres when the car digs itself in
   mounds(sink) {
@@ -11618,36 +11629,45 @@ const DSR = {
   },
 };
 
-// ===== tyre tracks in the sand: each wheel leaves a groove (dark middle, raised edges, tread lines) that stays on the dune =====
+// ===== tyre tracks in the sand: the tyre pushes the sand down and aside — a pressed floor with raised sand ridges on both sides (real 3D, lit by the sun) =====
 class SandTracks {
-  constructor(scene, n) {
-    this.n = n; this.i = 0; this.p = new Float32Array(n * 4 * 3); this.uv = new Float32Array(n * 4 * 2); this.a = new Float32Array(n * 4);
-    const idx = new Uint32Array(n * 6); for (let k = 0; k < n; k++) { const b = k * 4; idx.set([b, b + 1, b + 2, b + 1, b + 3, b + 2], k * 6); }
+  constructor(scene, n, W) {
+    this.n = n; this.i = 0; const NV = n * 10; this.W = W;
+    this.p = new Float32Array(NV * 3); this.nm = new Float32Array(NV * 3); this.c = new Float32Array(NV * 4); this.uv = new Float32Array(NV * 2);
+    const idx = new Uint32Array(n * 24); for (let k = 0; k < n; k++) { const b = k * 10; let o = k * 24; for (let j = 0; j < 4; j++) { const a0 = b + j, a1 = b + j + 1, b0 = b + 5 + j, b1 = b + 6 + j; idx.set([a0, a1, b0, a1, b1, b0], o); o += 6; } }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.p, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('normal', new THREE.BufferAttribute(this.nm, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('color', new THREE.BufferAttribute(this.c, 4).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('uv', new THREE.BufferAttribute(this.uv, 2).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('alpha', new THREE.BufferAttribute(this.a, 1).setUsage(THREE.DynamicDrawUsage));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
-    const mat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide,
-      vertexShader: 'attribute float alpha; varying float vA; varying vec2 vU; void main(){ vA=alpha; vU=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-      fragmentShader: 'varying float vA; varying vec2 vU; void main(){ float u=vU.x; float mid=smoothstep(.0,.3,u)*smoothstep(1.,.7,u); float edge=(1.-smoothstep(.0,.16,u))+smoothstep(.84,1.,u); float tread=step(.55,fract(vU.y*5.))*mid;'
-        + ' vec3 deep=vec3(.42,.2,.08), lip=vec3(1.,.74,.48); vec3 c=mix(lip,deep,clamp(mid*.9+tread*.1,0.,1.)); float a=vA*clamp(mid*.8+edge*.5,0.,1.); gl_FragColor=vec4(c,a); }' });
-    this.mesh = new THREE.Mesh(g, mat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 2; scene.add(this.mesh); this.g = g; this.last = {};
+    const mat = new THREE.MeshStandardMaterial({ map: W && W.ttex || null, vertexColors: true, transparent: true, depthWrite: false, roughness: .97, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.mesh = new THREE.Mesh(g, mat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 2; this.mesh.receiveShadow = true; scene.add(this.mesh); this.g = g; this.last = {};
+    this.base = new THREE.Color(0xe39a5a); this.tc = new THREE.Color();
   }
-  add(key, x, z, y1, w, strength) {
-    const L = this.last[key]; if (!L) { this.last[key] = { x, z, y: y1, v: 0 }; return; }
-    const len = Math.hypot(x - L.x, z - L.z); if (len < .22) return; if (len > 3) { this.last[key] = { x, z, y: y1, v: 0 }; return; }
-    const nx = -(z - L.z) / len * w / 2, nz = (x - L.x) / len * w / 2, k = this.i; this.i = (this.i + 1) % this.n;
-    const v0 = L.v, v1 = L.v + len, y0 = L.y + .02, y = y1 + .02;
-    this.p.set([L.x + nx, y0, L.z + nz, L.x - nx, y0, L.z - nz, x + nx, y, z + nz, x - nx, y, z - nz], k * 12);
-    this.uv.set([0, v0, 1, v0, 0, v1, 1, v1], k * 8); const al = Math.min(1, strength); this.a.set([al, al, al, al], k * 4);
-    this.last[key] = { x, z, y: y1, v: v1 % 1000 };
-    this.g.attributes.position.needsUpdate = true; this.g.attributes.uv.needsUpdate = true; this.g.attributes.alpha.needsUpdate = true;
+  // one cross-section of the track: 5 points from the outer edge, over the ridge, down to the pressed floor, and out again
+  sect(o, x, z, y, dx, dz, w, dep, col) {
+    const h = w / 2, X = [-h * 1.75, -h * 1.05, 0, h * 1.05, h * 1.75], ridge = .02 + dep * .055, Y = [0, ridge, -.004, ridge, 0];
+    const sh = [1, 1.06, .8 - dep * .12, 1.06, 1], al = [0, .95, .95, .95, 0];
+    for (let j = 0; j < 5; j++) {
+      const k = (o + j) * 3; this.p[k] = x + dx * X[j]; this.p[k + 1] = y + .03 + Y[j]; this.p[k + 2] = z + dz * X[j];
+      const jl = Math.max(0, j - 1), jr = Math.min(4, j + 1), sl = (Y[jr] - Y[jl]) / (X[jr] - X[jl]); let nl = -sl, nu = 1; if (j === 2) { nl = 0; } const L = Math.hypot(nl, nu);
+      this.nm[k] = dx * nl / L; this.nm[k + 1] = nu / L; this.nm[k + 2] = dz * nl / L;
+      const q = (o + j) * 4; this.c[q] = col.r * sh[j]; this.c[q + 1] = col.g * sh[j]; this.c[q + 2] = col.b * sh[j]; this.c[q + 3] = al[j];
+      const u = (o + j) * 2; this.uv[u] = this.p[k] / 6; this.uv[u + 1] = this.p[k + 2] / 6;
+    }
+  }
+  add(key, x, z, y1, w, dep) {
+    const L = this.last[key]; if (!L) { this.last[key] = { x, z, y: y1 }; return; }
+    const len = Math.hypot(x - L.x, z - L.z); if (len < .2) return; if (len > 3) { this.last[key] = { x, z, y: y1 }; return; }
+    const dx = -(z - L.z) / len, dz = (x - L.x) / len, k = this.i; this.i = (this.i + 1) % this.n;
+    const col = this.W && this.W.colorAt ? this.W.colorAt(x, z, this.tc) : this.base;
+    this.sect(k * 10, L.x, L.z, L.y, dx, dz, w, dep, col); this.sect(k * 10 + 5, x, z, y1, dx, dz, w, dep, col);
+    this.last[key] = { x, z, y: y1 };
+    const G = this.g.attributes; G.position.needsUpdate = G.normal.needsUpdate = G.color.needsUpdate = G.uv.needsUpdate = true;
   }
   cut(key) { delete this.last[key]; }
-  clear() { this.a.fill(0); this.g.attributes.alpha.needsUpdate = true; this.last = {}; }
 }
-
 // ===== walk up to a tyre: a small panel to let air out (نسّم) or pump it up (عبّ), one tyre at a time (every map) =====
 const TYRE = {
   names: ['الكفر الأمامي اليسار', 'الكفر الأمامي اليمين', 'الكفر الخلفي اليسار', 'الكفر الخلفي اليمين'],
@@ -15187,7 +15207,7 @@ const UI = {
     $('forgotBtn').onclick = () => this.toast(t('forgotMsg'), 4200);
     $('gBtn').onclick = () => GOOG.start();
     // Sign in with Apple (needs APPLE_ID in save.js)
-    $('appleBtn').onclick = () => APPL.start();
+    $('appleBtn').onclick = () => APPL.start(); if (!APPLE_ID) $('appleBtn').style.display = 'none';   // hidden until the Apple Services ID is set in save.js
     if (!PK.ok()) $('pkBtn').style.display = 'none';
     $('pkBtn').onclick = async () => { $('pkBtn').disabled = true; const r = await PK.login(); $('pkBtn').disabled = false; PK.say(r, r => { if (r === 'new' || r === 'wait') this.loadingStep(); }); };
     $('guestBtn').onclick = () => { SAVE.account = { email: 'guest', guest: true }; persist(); this.loadingStep(); };
@@ -17204,7 +17224,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261201144804', busy = false, lastChk = 0;
+  var MY = '20261201200109', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
@@ -17239,7 +17259,7 @@ Object.assign(SCR, {
   // version label on the main menu; tapping it pulls the newest game straight from the site
   function verTag() {
     var m = document.getElementById('menu'); if (!m) return setTimeout(verTag, 500);
-    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ١ ديسمبر الساعة ٢:٤٨ م';
+    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ١ ديسمبر الساعة ٨:٠١ م';
     b.style.cssText = 'position:fixed;left:10px;bottom:6px;z-index:40;direction:rtl;font:600 11px/1.2 Changa,system-ui,sans-serif;color:rgba(255,255,255,.55);background:rgba(0,0,0,.35);padding:4px 8px;border-radius:6px';
     document.body.appendChild(b);
     setInterval(function () { b.style.display = m.classList.contains('on') ? '' : 'none'; }, 500);
