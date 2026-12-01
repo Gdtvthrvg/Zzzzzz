@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261201013109">
+<meta name="rpmx-build" content="20261201044114">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14958,7 +14958,7 @@ const UI = {
   closeModal() { $('modal').classList.remove('on'); },
   // ---------------- boot flow ----------------
   // the game is closed while it is being worked on; the developer opens it on his phone with a 7-digit code
-  LOCKED: false, LOCK_H: 'e14d0950f8e4cc001e8517c3b0591570383e58a0df9ed4157ca4eaa7b48bf68c',
+  LOCKED: true, LOCK_H: 'e14d0950f8e4cc001e8517c3b0591570383e58a0df9ed4157ca4eaa7b48bf68c',
   lockStep() {
     let L = $('sLock'); if (!L) { L = document.createElement('div'); L.className = 'layer'; L.id = 'sLock'; document.body.appendChild(L); }
     L.innerHTML = `<div class="wbg" style="background-image:url('${this.bgPick()}')"></div><div class="wcard lockc"><div class="lkic">🔒</div><b>${tx('اللعبة مقفلة حالياً', 'The game is closed for now')}</b><p>${tx('نجهّز لكم تحديث جديد… تعال بعدين إن شاء الله', 'A new update is on the way… come back later')}</p>
@@ -17088,7 +17088,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261201013109', busy = false, lastChk = 0;
+  var MY = '20261201044114', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
@@ -17123,7 +17123,7 @@ Object.assign(SCR, {
   // version label on the main menu; tapping it pulls the newest game straight from the site
   function verTag() {
     var m = document.getElementById('menu'); if (!m) return setTimeout(verTag, 500);
-    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ١ ديسمبر الساعة ١:٣١ ص';
+    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ١ ديسمبر الساعة ٤:٤١ ص';
     b.style.cssText = 'position:fixed;left:10px;bottom:6px;z-index:40;direction:rtl;font:600 11px/1.2 Changa,system-ui,sans-serif;color:rgba(255,255,255,.55);background:rgba(0,0,0,.35);padding:4px 8px;border-radius:6px';
     document.body.appendChild(b);
     setInterval(function () { b.style.display = m.classList.contains('on') ? '' : 'none'; }, 500);
