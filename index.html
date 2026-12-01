@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261201003647">
+<meta name="rpmx-build" content="20261201013109">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -11544,7 +11544,7 @@ const DSR = {
     const T = this.save();
     if (T.angry && !T.rudeDone) { this.rudeCall(); return; }
     const p = 5; CCW.check(() => { const bal = CCW.load().balance;
-      if (bal < p) { SCR.askPay('رصيد محفظتك ما يكفي', 'تحتاج ' + CCW.ar(p - bal) + ' ريال زيادة. زِد رصيدك من تطبيق المحفظة', () => { location.href = '/cc/'; }, 'افتح المحفظة'); return; }
+      if (bal < p) { SCR.askPay('رصيد محفظتك ما يكفي', 'تحتاج ' + CCW.ar(p - bal) + (CCW.LOCKED ? ' ريال زيادة. والمحفظة مقفلة حالياً: الشحن بالأكواد موقف' : ' ريال زيادة. زِد رصيدك من تطبيق المحفظة'), () => { location.href = '/cc/'; }, 'افتح المحفظة'); return; }
       SCR.askPay('٣ اتصالات بالصيانة', CCW.ar(p) + ' ريال من محفظتك، ويبقى لك ' + CCW.ar(bal - p) + ' ريال', () => { if (!CCW.spend(p, '٣ اتصالات بالصيانة')) return UI.toast('رصيد محفظتك ما يكفي'); T.calls += 3; T.angry = false; T.rudeDone = false; persist(); this.drawTow(); UI.toast('صار عندك ٣ اتصالات بالصيانة', 2000); }); });
   },
   // after you made him leave: he picks up, tells you off and hangs up
@@ -15752,20 +15752,23 @@ const CCW = {
   save(w) { try { localStorage.setItem(this.KEY, JSON.stringify(w)); } catch (e) { } },
   now() { try { return new Date().toLocaleString('ar-SA', { dateStyle: 'short', timeStyle: 'short' }); } catch (e) { return ''; } },
   // the code list is read from the wallet app itself, so a code added there works here too (kept for when there is no internet)
+  // also reads whether the wallet is locked (const LOCKED=true in the wallet app): then topping up is stopped
   async codes() {
-    if (this.H) return this.H;
+    if (this.H && Date.now() - (this._hAt || 0) < 120000) return this.H;
     try { const r = await fetch('/cc/?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) { const s = await r.text(), m = s.match(/const H=(\{[^}]*\})/), sm = s.match(/SALT="([^"]+)"/);
-      if (m) { this.H = JSON.parse(m[1]); if (sm) this.SALT = sm[1]; const rv = s.match(/const REV=(\{[^}]*\})/); try { this.REV = rv ? JSON.parse(rv[1]) : {}; } catch (e) { this.REV = {}; }
-        try { localStorage.setItem('cc_codes_cache', JSON.stringify({ H: this.H, S: this.SALT, R: this.REV })); } catch (e) { } return this.H; } } } catch (e) { }
-    try { const c = JSON.parse(localStorage.getItem('cc_codes_cache')); if (c && c.H) { this.H = c.H; this.SALT = c.S || this.SALT; this.REV = c.R || {}; return this.H; } } catch (e) { }
-    return null;
+      if (m) { this.H = JSON.parse(m[1]); this._hAt = Date.now(); if (sm) this.SALT = sm[1]; const rv = s.match(/const REV=(\{[^}]*\})/); try { this.REV = rv ? JSON.parse(rv[1]) : {}; } catch (e) { this.REV = {}; }
+        const lk = s.match(/const LOCKED\s*=\s*(true|false)/); this.LOCKED = lk ? lk[1] === 'true' : /المحفظة مقفلة حالياً/.test(s) && !Object.keys(this.H).length;
+        try { localStorage.setItem('cc_codes_cache', JSON.stringify({ H: this.H, S: this.SALT, R: this.REV, L: this.LOCKED })); } catch (e) { } return this.H; } } } catch (e) { }
+    try { const c = JSON.parse(localStorage.getItem('cc_codes_cache')); if (c && c.H) { this.H = c.H; this.SALT = c.S || this.SALT; this.REV = c.R || {}; this.LOCKED = !!c.L; return this.H; } } catch (e) { }
+    return this.H || null;
   },
   async sha(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); },
   async redeem(raw) {
     const nd = this.need(); if (nd) return { err: nd.t };
     const c = String(raw || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g, '');
     if (c.length !== 7) return { err: tx('الكود لازم يكون ٧ أرقام', 'The code must be 7 digits') };
-    const H = await this.codes(); if (!H) return { err: tx('ما قدرت أوصل للأكواد، تأكد من النت وجرب مرة ثانية', 'Could not reach the codes, check your internet') };
+    const H = await this.codes(); if (this.LOCKED) return { err: '🔒 ' + tx('المحفظة مقفلة حالياً', 'The wallet is locked for now') };
+    if (!H) return { err: tx('ما قدرت أوصل للأكواد، تأكد من النت وجرب مرة ثانية', 'Could not reach the codes, check your internet') };
     if (!(window.crypto && crypto.subtle)) return { err: tx('جهازك ما يدعم الشحن هنا، اشحن من تطبيق المحفظة', 'Top up from the wallet app') };
     const h = await this.sha(this.SALT + c);
     if (!(h in H)) return { err: '❌ ' + tx('الكود غلط', 'Wrong code') };
@@ -15796,11 +15799,11 @@ const CCW = {
     if (!o) { o = document.createElement('div'); o.id = 'payAsk'; o.className = 'ccConf payAsk'; document.body.appendChild(o); }
     o.innerHTML = `<div class="panel"><div class="notch"></div><b>${tx('لحظة…', 'One moment…')}</b><small>${tx('نتأكد من حسابك في تطبيق المحفظة', 'Checking your wallet account')}</small><div class="ccWait"><i></i></div></div>`;
     o.classList.add('on');
-    setTimeout(() => { o.classList.remove('on'); if (this.gate()) go(); }, 1100);
+    const t0 = Date.now(); this.codes().catch(() => { }).then(() => setTimeout(() => { o.classList.remove('on'); if (this.gate()) go(); }, Math.max(0, 1100 - (Date.now() - t0))));
   },
 };
 // keep the wallet balance fresh from the server
-setTimeout(() => { try { CCW.sync(); } catch (e) { } }, 4000);
+setTimeout(() => { try { CCW.sync(); CCW.codes(); } catch (e) { } }, 4000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') try { CCW.sync(true); } catch (e) { } });
 setInterval(() => { try { if (CCW.pend().length) CCW.sync(true); } catch (e) { } }, 20000);
 const IC = {
@@ -15930,7 +15933,7 @@ const SCR = {
     const cb = $('cBuy'); if (cb) cb.onclick = () => { if (!this.pay(s.price)) return; this.gotCar(sel); };
     const cc = $('cBuyC'); if (cc) cc.onclick = () => { if (!this.pay(s.carbon, true)) return; this.gotCar(sel); };
     const cw = $('cBuyW'); if (cw) cw.onclick = () => CCW.check(() => { const p = CCW.CARS[sel], bal = CCW.load().balance;
-      if (bal < p) { this.askPay(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet'), tx('تحتاج ', 'You need ') + CCW.ar(p - bal) + tx(' ريال زيادة. زِد رصيدك من تطبيق المحفظة', ' SAR more. Add balance in the wallet app'), () => { location.href = '/cc/'; }, tx('افتح المحفظة', 'Open wallet')); return; }
+      if (bal < p) { this.askPay(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet'), tx('تحتاج ', 'You need ') + CCW.ar(p - bal) + (CCW.LOCKED ? tx(' ريال زيادة. والمحفظة مقفلة حالياً: الشحن بالأكواد موقف', ' SAR more. The wallet is locked for now') : tx((CCW.LOCKED ? ' ريال زيادة. والمحفظة مقفلة حالياً: الشحن بالأكواد موقف' : ' ريال زيادة. زِد رصيدك من تطبيق المحفظة'), ' SAR more. Add balance in the wallet app')), () => { location.href = '/cc/'; }, tx('افتح المحفظة', 'Open wallet')); return; }
       this.askPay(tx('متأكد تبي تدفع؟', 'Pay now?'), s.name + ' · ' + CCW.ar(p) + tx(' ريال من محفظتك، ويبقى لك ', ' SAR from your wallet, leaving ') + CCW.ar(bal - p) + ' ' + tx('ريال', 'SAR'),
         () => { if (!CCW.spend(p, s.name)) return UI.toast(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet')); this.gotCar(sel); }); });
     const st = $('scr').querySelector('.ccard.sel'); if (st) st.scrollIntoView({ inline: 'center', block: 'nearest' });
@@ -16641,13 +16644,16 @@ const SCR = {
       ${packs}</div>
 `);
     const fg = $('sFree'); if (fg) fg.onclick = () => { SAVE.storeFree = today(); SAVE.cash += 1000; persist(); this.re(); };
+    // the wallet app is locked: say so on the wallet card (what is already in your wallet can still be spent)
+    CCW.codes().then(() => { if (!CCW.LOCKED || this.cur !== 'store') return; const c = document.querySelector('.scard.wal'); if (!c || c.querySelector('.walLock')) return;
+      c.insertAdjacentHTML('beforeend', `<small class="walMsg er walLock">🔒 ${tx('المحفظة مقفلة حالياً: الشحن بالأكواد موقف. رصيدك الموجود تقدر تشتري فيه', 'The wallet is locked: no top-ups for now. You can still spend what you have')}</small>`); }).catch(() => { });
     const sl = $('sLad'); if (sl) sl.onclick = () => { if (!this.pay(20000)) return; if (!SAVE.lad) SAVE.lad = { own: 1, placed: [] }; SAVE.lad.own++; persist(); UI.refreshTop(); UI.toast(tx('اشتريت صاجات ▦', 'Sand ladders bought')); this.re(); };
     const msg = (m, ok) => { const e = $('ccMsg'); if (e) { e.textContent = m; e.className = 'walMsg ' + (ok ? 'ok' : 'er'); } };
     if ($('ccOpen')) $('ccOpen').onclick = () => { location.href = '/cc/'; };
     $('scr').querySelectorAll('[data-ccb]').forEach(b => b.onclick = e => { e.stopPropagation(); const k = CCW.PACKS.find(x => x.id === b.dataset.ccb); if (!k) return;
       CCW.check(() => {
       const bal = CCW.load().balance;
-      if (bal < k.p) { this.askPay(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet'), tx('تحتاج ', 'You need ') + ar(k.p - bal) + tx(' ريال زيادة. زِد رصيدك من تطبيق المحفظة', ' SAR more. Add balance in the wallet app'), () => { location.href = '/cc/'; }, tx('افتح المحفظة', 'Open wallet')); return; }
+      if (bal < k.p) { this.askPay(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet'), tx('تحتاج ', 'You need ') + ar(k.p - bal) + (CCW.LOCKED ? tx(' ريال زيادة. والمحفظة مقفلة حالياً: الشحن بالأكواد موقف', ' SAR more. The wallet is locked for now') : tx((CCW.LOCKED ? ' ريال زيادة. والمحفظة مقفلة حالياً: الشحن بالأكواد موقف' : ' ريال زيادة. زِد رصيدك من تطبيق المحفظة'), ' SAR more. Add balance in the wallet app')), () => { location.href = '/cc/'; }, tx('افتح المحفظة', 'Open wallet')); return; }
       if (false) { msg(tx('رصيد محفظتك ما يكفي: تحتاج ', 'Not enough in your wallet: you need ') + ar(k.p - bal) + ' ' + tx('ريال زيادة', 'SAR more'), false); UI.toast(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet')); return; }
       this.askPay(tx('متأكد تبي تدفع؟', 'Pay now?'), '«' + tx(k.n[0], k.n[1]) + '» · ' + ar(k.p) + tx(' ريال من محفظتك، ويبقى لك ', ' SAR from your wallet, leaving ') + ar(bal - k.p) + ' ' + tx('ريال', 'SAR'), () => {
         if (!CCW.spend(k.p, tx(k.n[0], k.n[1]))) { msg(tx('رصيد محفظتك ما يكفي', 'Not enough in your wallet'), false); return; }
@@ -17082,7 +17088,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261201003647', busy = false, lastChk = 0;
+  var MY = '20261201013109', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
@@ -17117,7 +17123,7 @@ Object.assign(SCR, {
   // version label on the main menu; tapping it pulls the newest game straight from the site
   function verTag() {
     var m = document.getElementById('menu'); if (!m) return setTimeout(verTag, 500);
-    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ١ ديسمبر الساعة ١٢:٣٦ ص';
+    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ١ ديسمبر الساعة ١:٣١ ص';
     b.style.cssText = 'position:fixed;left:10px;bottom:6px;z-index:40;direction:rtl;font:600 11px/1.2 Changa,system-ui,sans-serif;color:rgba(255,255,255,.55);background:rgba(0,0,0,.35);padding:4px 8px;border-radius:6px';
     document.body.appendChild(b);
     setInterval(function () { b.style.display = m.classList.contains('on') ? '' : 'none'; }, 500);
