@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261203210557">
+<meta name="rpmx-build" content="20261204013233">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -15138,7 +15138,7 @@ const UI = {
   closeModal() { $('modal').classList.remove('on'); },
   // ---------------- boot flow ----------------
   // the game is closed while it is being worked on; the developer opens it on his phone with a 7-digit code
-  LOCKED: true, LOCK_H: 'e14d0950f8e4cc001e8517c3b0591570383e58a0df9ed4157ca4eaa7b48bf68c',
+  LOCKED: false, LOCK_H: 'e14d0950f8e4cc001e8517c3b0591570383e58a0df9ed4157ca4eaa7b48bf68c',
   lockStep() {
     let L = $('sLock'); if (!L) { L = document.createElement('div'); L.className = 'layer'; L.id = 'sLock'; document.body.appendChild(L); }
     L.innerHTML = `<div class="wbg" style="background-image:url('${this.bgPick()}')"></div><div class="wcard lockc"><div class="lkic">🔒</div><b>${tx('اللعبة مقفلة حالياً', 'The game is closed for now')}</b><p>${tx('نجهّز لكم تحديث جديد… تعال بعدين إن شاء الله', 'A new update is on the way… come back later')}</p>
@@ -15927,7 +15927,8 @@ const CCW = {
   // also reads whether the wallet is locked (const LOCKED=true in the wallet app): then topping up is stopped
   async codes() {
     if (this.H && Date.now() - (this._hAt || 0) < 120000) return this.H;
-    try { const r = await fetch('/cc/?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) { const s = await r.text(), m = s.match(/const H=(\{[^}]*\})/), sm = s.match(/SALT="([^"]+)"/);
+    // the wallet moved to its own link: try the same site first, then the wallet's own link
+    try { let r = null; for (const u of ['/cc/', 'https://tgfhudeyf.github.io/cc/']) { try { r = await fetch(u + '?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) break; } catch (e) { r = null; } } if (r && r.ok) { const s = await r.text(), m = s.match(/const H=(\{[^}]*\})/), sm = s.match(/SALT="([^"]+)"/);
       if (m) { this.H = JSON.parse(m[1]); this._hAt = Date.now(); if (sm) this.SALT = sm[1]; const rv = s.match(/const REV=(\{[^}]*\})/); try { this.REV = rv ? JSON.parse(rv[1]) : {}; } catch (e) { this.REV = {}; }
         const lk = s.match(/const LOCKED\s*=\s*(true|false)/); this.LOCKED = lk ? lk[1] === 'true' : /المحفظة مقفلة حالياً/.test(s) && !Object.keys(this.H).length;
         try { localStorage.setItem('cc_codes_cache', JSON.stringify({ H: this.H, S: this.SALT, R: this.REV, L: this.LOCKED })); } catch (e) { } return this.H; } } } catch (e) { }
@@ -17282,7 +17283,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261203210557', busy = false, lastChk = 0;
+  var MY = '20261204013233', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
