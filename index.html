@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261204190307">
+<meta name="rpmx-build" content="20261204225430">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10056,7 +10056,84 @@ class Vehicle {
     return this.spec.gears[this.gear - 1] * this.spec.final * (this.finalMul || 1) * (this.lowMul || 1);
   }
   // inputs: {thr, brk, hb, steer(-1..1, + = left), surfaceAt(x,z)}
+  // ---------- rollover: a tyre bursting at speed, a hard side hit or a big slide on a dune throws the car out of its normal
+  //            driving model; it then tumbles as a solid body (gravity, ground hits, spin) until it stops on its wheels, side or roof
+  startTumble(k) {
+    if (this.tum || this.overturned || !this.wheels) return; k = k || {};
+    const Y = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion().setFromAxisAngle(Y, this.yaw)
+      .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-(this.pitch + (this.tPitch || 0)), 0, this.roll + (this.tRoll || 0), 'XYZ')));
+    const B = this.box || { hw: .95, f: 2.3, r: -2.3, h: 1.7 }, hw = B.hw || .95, f = B.f || 2.3, r = B.r || -2.3, top = (B.h || 1.7) - .62, bot = -.62;
+    // contact points around the body (relative to the body's turning point): tyres, sills, belt line and the roof
+    const P = [];
+    for (const w of this.wheels) P.push([w.x, bot, w.z]);
+    for (const sx of [-1, 1]) { P.push([sx * hw, bot + .22, f * .96], [sx * hw, bot + .22, r * .96], [sx * hw, top * .42, f], [sx * hw, top * .42, r], [sx * hw, top * .42, (f + r) / 2],
+      [sx * hw * .8, top, f * .45], [sx * hw * .8, top, r * .7], [sx * hw * .85, top * .95, (f * .45 + r * .7) / 2]); }
+    const m = this.m, Wd = hw * 2, H = top - bot, Lg = f - r;
+    const I = [m / 12 * (H * H + Lg * Lg), m / 12 * (Wd * Wd + Lg * Lg), m / 12 * (Wd * Wd + H * H)];
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    const w = new THREE.Vector3(0, this.r || 0, 0).addScaledVector(fwd, -(this.rollV || 0) + (k.roll || 0));
+    if (k.pitch) w.addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(q), k.pitch);
+    if (k.yaw) w.y += k.yaw;
+    this.tum = { q, p: new THREE.Vector3(this.px, (this.py || 0) + .62, this.pz), v: new THREE.Vector3(this.vx, (this.vy || 0) + (k.up || 0), this.vz), w, P, I, t: 0, rest: 0 };
+    this.burst = null; this.thr = 0; this.lockup = false;
+  }
+  tumStep(dt, world) {
+    const T = this.tum; if (T.frozen) { this.vx = this.vz = this.speed = 0; for (const w of this.wheels) { w.w *= .97; w.rot += w.w * dt; } return; }
+    const n = Math.max(1, Math.ceil(dt / .004)), h = dt / n, m = this.m, G0 = 9.81;
+    const gh = (x, z, y) => world && world.heightAt ? world.heightAt(x, z, y) : (this._spawnY || 0);
+    const R = new THREE.Matrix3(), Rt = new THREE.Matrix3(), Ii = new THREE.Matrix3(), D = new THREE.Matrix3(), M4 = new THREE.Matrix4();
+    const r = new THREE.Vector3(), wp = new THREE.Vector3(), vp = new THREE.Vector3(), nr = new THREE.Vector3(), tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tv = new THREE.Vector3();
+    D.set(1 / T.I[0], 0, 0, 0, 1 / T.I[1], 0, 0, 0, 1 / T.I[2]);
+    const sand = (this.wheels[0].surf || '') === 'sand', mu = sand ? .75 : .6, e = .18;
+    let bigHit = 0;
+    const kick = (j, at) => { T.v.addScaledVector(j, 1 / m); tmp.copy(at).cross(j).applyMatrix3(Ii); T.w.add(tmp); };
+    const kden = (dir) => { tmp.copy(r).cross(dir).applyMatrix3(Ii).cross(r); return 1 / m + dir.dot(tmp); };
+    for (let s2 = 0; s2 < n; s2++) {
+      T.v.y -= G0 * h; T.p.addScaledVector(T.v, h);
+      const wq = new THREE.Quaternion(T.w.x, T.w.y, T.w.z, 0).multiply(T.q); T.q.x += .5 * h * wq.x; T.q.y += .5 * h * wq.y; T.q.z += .5 * h * wq.z; T.q.w += .5 * h * wq.w; T.q.normalize();
+      R.setFromMatrix4(M4.makeRotationFromQuaternion(T.q)); Rt.copy(R).transpose(); Ii.copy(R).multiply(D).multiply(Rt);
+      let lift = 0; T.onW = 0;
+      for (let pi = 0; pi < T.P.length; pi++) { const pt = T.P[pi];
+        r.set(pt[0], pt[1], pt[2]).applyQuaternion(T.q); wp.copy(T.p).add(r);
+        const g = gh(wp.x, wp.z, wp.y), pen = g - wp.y; if (pen <= -.04) continue; if (pi < 4) T.onW++; if (pen <= 0) continue;
+        const gx = gh(wp.x + .5, wp.z, wp.y) - gh(wp.x - .5, wp.z, wp.y), gz = gh(wp.x, wp.z + .5, wp.y) - gh(wp.x, wp.z - .5, wp.y);
+        nr.set(-gx, 1, -gz).normalize(); lift = Math.max(lift, pen * nr.y);
+        vp.copy(T.w).cross(r).add(T.v); const vn = vp.dot(nr); if (vn >= 0) continue;
+        const jn = -(1 + e) * vn / kden(nr); kick(tmp2.copy(nr).multiplyScalar(jn), r);
+        if (-vn > bigHit) { bigHit = -vn; this.crashP = [wp.x, wp.z, -nr.x, -nr.z, performance.now()]; }
+        vp.copy(T.w).cross(r).add(T.v); tv.copy(vp).addScaledVector(nr, -vp.dot(nr)); const vt = tv.length();
+        if (vt > 1e-3) { tv.multiplyScalar(1 / vt); const jt = Math.min(vt / kden(tv), mu * jn); kick(tmp2.copy(tv).multiplyScalar(-jt), r); }
+      }
+      if (lift > 0) T.p.y += lift * .85;
+    }
+    T.w.multiplyScalar(Math.max(0, 1 - .25 * dt)); T.v.x *= 1 - .02 * dt; T.v.z *= 1 - .02 * dt;
+    if (bigHit > 4) this.crash = Math.max(this.crash || 0, bigHit * 1.3);
+    // keep the rest of the game in step (camera, map, sounds, walls)
+    const fw = new THREE.Vector3(0, 0, 1).applyQuaternion(T.q); this.yaw = Math.atan2(fw.x, fw.z);
+    this.px = T.p.x; this.pz = T.p.z; this.py = T.p.y - .62; this.vx = T.v.x; this.vz = T.v.z; this.vy = T.v.y; this.r = T.w.y; this.speed = Math.hypot(this.vx, this.vz);
+    this.roll = this.pitch = this.rollV = this.pitchV = this.tRoll = this.tPitch = 0; this.aF = this.aL = 0;
+    if (world && world.collide) { const ox = this.px, oz = this.pz; world.collide(this, dt); T.p.x += this.px - ox; T.p.z += this.pz - oz; T.v.x = this.vx; T.v.z = this.vz; }
+    for (const w of this.wheels) { w.w *= .99; w.rot += w.w * dt; w.Fz = 0; w.slipV = 0; }
+    this.we += (this.spec.idle / RPM - this.we) * Math.min(1, dt * 2);
+    T.t += dt; T.rest = (T.v.length() < .7 && T.w.length() < .8) ? T.rest + dt : 0;
+    // landed back on its wheels and settled: hand the car back to the normal driving model (it keeps its speed)
+    { const up0 = new THREE.Vector3(0, 1, 0).applyQuaternion(T.q); T.wheelsT = (up0.y > .88 && T.onW >= 3 && Math.abs(T.v.y) < 1.5 && Math.hypot(T.w.x, T.w.z) < 1.2) ? (T.wheelsT || 0) + dt : 0;
+      if (T.t > .5 && T.wheelsT > .25) { const fw0 = new THREE.Vector3(0, 0, 1).applyQuaternion(T.q); this.yaw = Math.atan2(fw0.x, fw0.z); this.endTumble(world); return; } }
+    if (T.rest > .9 || T.t > 14) {
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(T.q);
+      if (up.y > .72) this.endTumble(world);
+      else { T.frozen = true; this.overturned = true; this.vx = this.vz = this.speed = 0; }
+    }
+  }
+  endTumble(world) {
+    const T = this.tum; if (!T) return; this.tum = null; this.overturned = false;
+    this.py = world && world.heightAt ? world.heightAt(this.px, this.pz, this.py + .6) : (this._spawnY || 0); this.vy = 0;
+    this.vx = T.frozen ? 0 : T.v.x; this.vz = T.frozen ? 0 : T.v.z; this.r = T.frozen ? 0 : T.w.y; this.crash = 0;
+  }
+  // the car stopped on its side or roof: put it back on its wheels (same place, same direction)
+  recover(world) { if (this.tum) this.tum.frozen = true; this.endTumble(world); this.vx = this.vz = this.r = 0; this.speed = 0; }
   step(dt, inp, world) {
+    if (this.tum) { this.tumStep(dt, world); return; }
     const s = this.spec, W = this.wheels;
     const c = Math.cos(this.yaw), sn = Math.sin(this.yaw);
     // local velocity
@@ -10417,6 +10494,23 @@ class Vehicle {
     if (world) world.collide(this, dt);
     // solid things placed by the game itself (fuel stations, car wash, service van, recovery truck)
     if (typeof OBST !== 'undefined' && OBST.list.length) OBST.hit(this);
+    this.rollCheck(dt, vL, vF);
+  }
+  // what can throw the car over: a tyre bursting at speed (it pulls hard to that side, then may roll),
+  // a hard hit at speed, or sliding sideways fast on a dune slope
+  rollCheck(dt, vL, vF) {
+    if (this.tum || this.noRoll) return;
+    const spd = this.speed;
+    // a tyre can burst on its own at high speed (more likely when it is worn)
+    if (spd > 25 && this.st && Math.random() < dt / 700 * (1 + 3 * Math.max(...this.st.tires.map(t => t.wear || 0)))) { const i = Math.floor(Math.random() * 4); this.hitTire(i, 999); }
+    const b = this.burst;
+    if (b) { b.t += dt;
+      if (b.t < .9) { this.r += b.side * (1.6 + spd * .05) * dt; this.vx *= 1 - .25 * dt; this.vz *= 1 - .25 * dt; }
+      if (b.roll && b.t > .35 && !this.tum) { this.startTumble({ roll: b.side * (2.6 + spd * .07), up: 1.6 + spd * .05, yaw: b.side * 1.1 }); return; }
+      if (b.t > 1.2) this.burst = null; }
+    if ((this.crash || 0) > 15 && spd > 9 && Math.random() < .35) { const sd = Math.sign(vL || 1); this.startTumble({ roll: sd * (2.5 + this.crash * .08), up: 2 + Math.random() * 2, yaw: (Math.random() - .5) * 2 }); return; }
+    const sandy = this.wheels.some(w => w.surf === 'sand');
+    if (sandy && Math.abs(vL) > 13 && Math.abs(this.tRoll || 0) > .28 && Math.sign(vL) === -Math.sign(this.tRoll)) this.startTumble({ roll: -Math.sign(vL) * 3.2, up: 1.5 });
   }
   shift(g) {
     if (g === this.gear) return;
@@ -10459,9 +10553,14 @@ class Vehicle {
     st.gT = clamp(st.gT + dt * (slipHeat + Math.abs(Te) * 0.004 - (st.gT - 25) * (0.006 + spd * 0.0006)), 15, 150);
     if (st.gT > 135) this.shiftHold = Math.max(this.shiftHold, 0.5);   // limp mode: no upshift for a moment
     // tyres: wear from burnouts and long slides
-    this.wheels.forEach((w, i) => { const t = st.tires[i]; if (w.slipV > 6 && w.Fz > 500) t.wear = Math.min(1, t.wear + dt * w.slipV * 0.00002); if (t.wear >= 1 && !t.flat) { t.flat = true; this.puncture = i; } });
+    this.wheels.forEach((w, i) => { const t = st.tires[i]; if (w.slipV > 6 && w.Fz > 500) t.wear = Math.min(1, t.wear + dt * w.slipV * 0.00002); if (t.wear >= 1 && !t.flat) { t.flat = true; this.puncture = i; this.burstAt(i); } });
   }
-  hitTire(i, dmg) { const t = this.st && this.st.tires[i]; if (!t || t.flat) return; t.hp -= dmg; if (t.hp <= 0) { t.hp = 0; t.flat = true; this.puncture = i; } }
+  hitTire(i, dmg) { const t = this.st && this.st.tires[i]; if (!t || t.flat) return; t.hp -= dmg; if (t.hp <= 0) { t.hp = 0; t.flat = true; this.puncture = i; this.burstAt(i); } }
+  burstAt(i) {   // the tyre bursts: at speed the car snaps toward that side and often rolls over
+    const spd = this.speed || 0; if (spd < 12 || this.tum) return; this.bang = true;
+    const side = this.wheels[i] && this.wheels[i].left ? 1 : -1;
+    this.burst = { i, side, t: 0, roll: Math.random() < Math.min(.85, Math.max(.3, (spd - 12) / 16)) };
+  }
   manualShift(d) {
     if (!this.manual) return;
     let g = this.gear + d;
@@ -12365,10 +12464,16 @@ class CarView {
   update(veh, t) {
     // pose
     const sy = Math.sin(veh.yaw), cy = Math.cos(veh.yaw);
-    this.root.position.set(veh.px - sy * veh.cgZ, veh.py || 0, veh.pz - cy * veh.cgZ); this.root.rotation.y = veh.yaw;
+    if (veh.tum) {   // rolling over: the whole car turns about its body's turning point
+      const T = veh.tum, o = (this._to || (this._to = new THREE.Vector3())).set(0, 0.62, veh.cgZ).applyQuaternion(T.q);
+      this.root.quaternion.copy(T.q); this.root.position.set(T.p.x - o.x, T.p.y - o.y, T.p.z - o.z);
+      this.body.position.set(0, 0.62, veh.cgZ); this.body.rotation.set(0, 0, 0);
+    } else {
+    this.root.position.set(veh.px - sy * veh.cgZ, veh.py || 0, veh.pz - cy * veh.cgZ); this.root.rotation.set(0, veh.yaw, 0);
     this.body.position.set(0, 0.62, veh.cgZ);
     // rotate body about cg height (+ ground slope on height-map worlds)
     this.body.rotation.set(-veh.pitch - (veh.tPitch || 0), 0, veh.roll + (veh.tRoll || 0));
+    }
     const W = veh.wheels;
     const map = { FL: W[0], FR: W[1], RL: W[2], RR: W[3] };
     for (const k in this.wheels) {
@@ -12378,7 +12483,7 @@ class CarView {
       // visual suspension: wheel follows ground while body leans -> raise/lower pivot slightly
       const side = wv.base.center[0], fz = wv.base.center[2];
       const dy = side * Math.sin(veh.roll) - fz * Math.sin(veh.pitch);
-      const gOff = ph.gh !== undefined && veh.py !== undefined ? Math.max(-0.16, Math.min(0.6, ph.gh - veh.py)) : 0;   // each wheel stands on its own ground (slopes, kerbs)
+      const gOff = !veh.tum && ph.gh !== undefined && veh.py !== undefined ? Math.max(-0.16, Math.min(0.6, ph.gh - veh.py)) : 0;   // each wheel stands on its own ground (slopes, kerbs)
       wv.piv.position.y = wv.base.radius + (wv.yo || 0) + gOff + Math.max(-0.05, Math.min(0.05, -dy * 0.15)) + (this.hydro ? this.hydro[k] || 0 : 0) * 0;
     }
     if (this.steerNode && this.steerAxis) {
@@ -13400,6 +13505,37 @@ const Relay = {
   key(n) { return String(n || '').trim().toLowerCase().replace(/[\s/+#]+/g, '_').slice(0, 20) || 'x'; },
   // ---- presence: so friends can find you by name
   presence() { if (!this.ok || !Net.me) return; this.pub('u/' + this.key(SAVE.name), { name: SAVE.name || 'DRIVER', id: Net.me.id, t: Date.now(), room: this.room ? this.room.code : null, rn: this.room ? (this.room.host ? 1 + Object.keys(this.players).length : (this.room.n || 2)) : 0, lv: UI.level ? UI.level() : 1 }, true); },
+  // a short side connection to another relay server: send kept notes and/or read kept notes there, then close
+  side(url, subs, pubs, ms) {
+    return new Promise(res => {
+      let ws = null, done = false, up = false, buf = new Uint8Array(0); const got = [];
+      const end = () => { if (done) return; done = true; clearTimeout(to); try { if (ws && ws.readyState === 1) ws.send(new Uint8Array([0xE0, 0])); ws && ws.close(); } catch (e) { } res(got); };
+      const to = setTimeout(end, (ms || 2500) + 8000);
+      try { ws = new WebSocket(url, 'mqtt'); } catch (e) { return end(); }
+      ws.binaryType = 'arraybuffer'; ws.onerror = end; ws.onclose = end;
+      ws.onopen = () => { try { ws.send(this.pkt(0x10, [...this.str('MQTT'), 4, 2, 0, 40, ...this.str('rpmx' + P2P.rnd(10))])); } catch (e) { end(); } };
+      ws.onmessage = ev => {
+        const u = new Uint8Array(ev.data);
+        if (!up) { if (u[0] === 0x20 && u[3] === 0) { up = true;
+            try { for (const [t, d] of pubs || []) ws.send(this.pkt(0x31, [...this.str(this.NS + t), ...(d === null ? [] : this.enc.encode(JSON.stringify(d)))]));
+              let id = 1; for (const f of subs || []) ws.send(this.pkt(0x82, [0, id++, ...this.str(this.NS + f), 0])); } catch (e) { return end(); }
+            setTimeout(end, subs && subs.length ? (ms || 2500) : 600); } else end(); return; }
+        const b = new Uint8Array(buf.length + u.length); b.set(buf); b.set(u, buf.length); let o = 0;
+        while (o + 2 <= b.length) {
+          let m = 1, len = 0, i = o + 1, d; do { if (i >= b.length) { buf = b.slice(o); return; } d = b[i++]; len += (d & 127) * m; m *= 128; } while (d & 128);
+          if (i + len > b.length) break;
+          if ((b[o] >> 4) === 3) { const qos = (b[o] >> 1) & 3, tl = (b[i] << 8) | b[i + 1], tp = this.dec.decode(b.subarray(i + 2, i + 2 + tl)); let q = i + 2 + tl; if (qos) q += 2;
+            const str = this.dec.decode(b.subarray(q, i + len)); let v = null; try { v = str ? JSON.parse(str) : null; } catch (e) { } if (v) got.push({ t: tp.slice(this.NS.length), d: v }); }
+          o = i + len;
+        }
+        buf = b.slice(o);
+      };
+    });
+  },
+  // the other relay servers (not the one this phone is on)
+  others() { return this.BROKERS.filter(u => u !== this.url); },
+  // send kept notes to the other servers too, so a wallet or a phone on another server sees them
+  pubAll(pubs) { for (const u of this.others()) this.side(u, [], pubs, 0).catch(() => { }); },
   async scan(topic, ms) { await this.connect(); const got = {}; const off = this.on(topic, (d, t) => { if (d) got[t] = d; else delete got[t]; }); await new Promise(r => setTimeout(r, ms || 2200)); off(); return Object.values(got); },
   async findUsers(q) { q = String(q || '').trim().toLowerCase(); const all = await this.scan('u/#', 2500); return all.filter(u => u && u.name && (!q || String(u.name).toLowerCase().includes(q))).map(u => ({ id: this.key(u.name), name: u.name, online: Date.now() - u.t < 150000, room: u.room, level: u.lv || 1 })); },
   mine() {   // friend requests and invites addressed to me
@@ -13578,7 +13714,8 @@ const ACC = {
     const o = this.saveCopy(), sig = JSON.stringify(o).length + ':' + (SAVE.cash | 0) + ':' + (SAVE.xp | 0) + ':' + Object.keys(SAVE.cars || {}).length + ':' + (SAVE.name || '');
     if (!force && sig === this._sig) return true;
     this._busy = true;
-    try { if (!(await this.conn())) return false; const pk = await this.pack(o, SAVE.acc.key); Relay.pub('ac/' + SAVE.acc.id, pk, true); this.fbPut('ac/' + SAVE.acc.id, pk); this._sig = sig; SAVE.acc.at = Date.now(); persist(); return true; }
+    try { if (!(await this.conn())) return false; const pk = await this.pack(o, SAVE.acc.key); Relay.pub('ac/' + SAVE.acc.id, pk, true); this.fbPut('ac/' + SAVE.acc.id, pk);
+      if (force || Date.now() - (this._allAt || 0) > 300000) { this._allAt = Date.now(); Relay.pubAll([['ac/' + SAVE.acc.id, pk]]); } this._sig = sig; SAVE.acc.at = Date.now(); persist(); return true; }
     catch (e) { return false; } finally { this._busy = false; }
   },
   // 'ok' | 'exists' | 'off'
@@ -13860,7 +13997,10 @@ const SIM = {
       if (st.eT > 118 && !this._ew) { this._ew = true; UI.toast('حرارة المكينة عالية! وقف خلها تبرد', 2800); SND.beep(); } if (st.eT < 105) this._ew = false;
       if (v.outOfFuel) { v.outOfFuel = false; UI.toast('خلص البنزين!', 3000); } if (v.seized) { v.seized = false; UI.toast('المكينة علّقت: خلص الزيت', 3500); }
       if (v.stalled) { v.stalled = false; UI.toast('طفت السيارة: اضغط تشغيل', 2200); }
-      if (v.puncture !== undefined) { UI.toast('بنشر الكفر! غيّره من زر الكفر', 3000); v.puncture = undefined; this.syncFlat(); }
+      if (v.bang) { v.bang = false; try { SND.crash && SND.crash(9); } catch (e) { } }
+      if (v.puncture !== undefined) { UI.toast(v.burst ? 'انفجر الكفر! 💥' : 'بنشر الكفر! غيّره من زر الكفر', 3000); v.puncture = undefined; this.syncFlat(); }
+      if (v.overturned) { if (!this._ovT) { this._ovT = 5; UI.toast('انقلبت السيارة! 🚨 بترجع على كفراتها بعد ثواني', 3500); }
+        this._ovT -= dt; if (this._ovT <= 0) { this._ovT = 0; v.recover(Game.world); UI.toast('رجعت السيارة على كفراتها', 1800); } } else this._ovT = 0;
       // dirt builds up off-road
       this.dirtT += dt; if (this.dirtT > 1) { const sand = v.wheels.some(w => w.surf !== 'asphalt'); st.dirt = Math.min(1, st.dirt + (sand ? v.speed * 0.00035 : 0.00004)); this.dirtT = 0; if (cv.updateDirt) cv.updateDirt(st.dirt); }
     }
@@ -14791,7 +14931,7 @@ const Game = {
     const view = new CarView(gltf, spec, cfg, { shadow: forWorld ? this.q.shadow > 0 : true, headlights: forWorld });
     const veh = new Vehicle(spec, cfg, view.geom);
     view.setPivot(veh.cgZ);
-    veh.box = { hw: view.box.hw, f: view.box.f - veh.cgZ, r: view.box.r - veh.cgZ };
+    veh.box = { hw: view.box.hw, f: view.box.f - veh.cgZ, r: view.box.r - veh.cgZ, h: view.box.h };
     return { view, veh };
   },
   showGarageCar(id) {
@@ -15922,7 +16062,7 @@ const CCW = {
     const e = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), n, a, t, d: this.now(), ts: Date.now() };
     this.setPend(this.pend().concat([e]));
     const ev = this.cache(n); ev[e.id] = e; this.apply(n, ev);
-    Relay.connect().then(() => Relay.pub(this.evTop(n, e.id), e, true)).catch(() => { });
+    Relay.connect().then(() => { Relay.pub(this.evTop(n, e.id), e, true); Relay.pubAll([[this.evTop(n, e.id), e]]); }).catch(() => { });
     setTimeout(() => this.sync(true), 2500);   // check it reached the server (send again if not)
     return e;
   },
@@ -15946,8 +16086,14 @@ const CCW = {
     const job = (async () => {
       const n = SAVE.name;
       try { await Promise.race([Relay.connect(), new Promise((_, rej) => setTimeout(() => rej(new Error('to')), 8000))]); } catch (e) { return false; }
-      const all = await Relay.scan(this.evTop(n, '+'), 2000); if (NameReg.low(SAVE.name) !== NameReg.low(n)) return false;
+      // read this name's notes on every relay server at once (the wallet app may be on another server than this phone)
+      const [all, ex] = await Promise.all([Relay.scan(this.evTop(n, '+'), 2000), Promise.all(Relay.others().map(u => Relay.side(u, [this.evTop(n, '+')], [], 2500)))]);
+      if (NameReg.low(SAVE.name) !== NameReg.low(n)) return false;
+      const onMain = new Set(all.filter(e => e && e.id).map(e => e.id));
+      ex.forEach(list => list.forEach(x => { if (x.d && x.d.id && !onMain.has(x.d.id)) { all.push(x.d); Relay.pub(this.evTop(n, x.d.id), x.d, true); } }));   // copy what was only elsewhere to this phone's server
       const old = this.cache(n);
+      // a top-up that just arrived: say so
+      all.forEach(e => { if (e && e.id && !old[e.id] && e.a > 0 && Date.now() - (e.ts || 0) < 10 * 60e3 && !(this._said || (this._said = {}))[e.id]) { this._said[e.id] = 1; try { UI.toast('💰 وصل لمحفظتك ' + this.ar(e.a) + ' ريال', 3000); } catch (er) { } } });
       // nothing came back although we know notes exist: the connection is probably dead (iPhone after the background) → reconnect next time
       if (!all.length && Object.keys(old).length && !Relay.room) { try { Relay.ws && Relay.ws.close(); } catch (e) { } }
       const ev = Object.assign({}, old); all.forEach(e => { if (e && e.id && typeof e.a === 'number') ev[e.id] = e; });
@@ -15966,7 +16112,7 @@ const CCW = {
       this.apply(n, ev);
       this._at = Date.now();
       // let the wallet site know this player name exists in the game
-      if (this._reg !== NameReg.low(n)) { this._reg = NameReg.low(n); Relay.pub('cc/p/' + Relay.key(n), { name: n, t: Date.now() }, true); }
+      if (this._reg !== NameReg.low(n)) { this._reg = NameReg.low(n); const pn = { name: n, t: Date.now() }; Relay.pub('cc/p/' + Relay.key(n), pn, true); Relay.pubAll([['cc/p/' + Relay.key(n), pn]]); }
       return true;
     })();
     this._sy = Promise.race([job, new Promise(r => setTimeout(() => r(false), 15000))]).catch(() => false).finally(() => { this._sy = null; });
@@ -15981,7 +16127,7 @@ const CCW = {
       this._liveOff = Relay.on(this.evTop(n, '+'), (e) => {
         if (!e || !e.id || typeof e.a !== 'number' || NameReg.low(SAVE.name) !== NameReg.low(n)) return;
         const ev = this.cache(n); const isNew = !ev[e.id]; ev[e.id] = e; this.apply(n, ev);
-        if (isNew && e.a > 0 && Date.now() - (e.ts || 0) < 10 * 60e3) { try { UI.toast('💰 وصل لمحفظتك ' + this.ar(e.a) + ' ريال · رصيدك ' + this.ar(this.load().balance) + ' ريال', 3000); } catch (er) { } try { UI.refreshTop && UI.refreshTop(); } catch (er) { } }
+        if (isNew && e.a > 0 && Date.now() - (e.ts || 0) < 10 * 60e3 && !(this._said || (this._said = {}))[e.id]) { this._said[e.id] = 1; try { UI.toast('💰 وصل لمحفظتك ' + this.ar(e.a) + ' ريال · رصيدك ' + this.ar(this.load().balance) + ' ريال', 3000); } catch (er) { } try { UI.refreshTop && UI.refreshTop(); } catch (er) { } }
       });
     }).catch(() => { this._live = null; });
     if (!this._visHook) { this._visHook = true;
@@ -16046,6 +16192,8 @@ const CCW = {
 setTimeout(() => { try { CCW.sync(); CCW.codes(); } catch (e) { } }, 4000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') try { CCW.sync(true); } catch (e) { } });
 setInterval(() => { try { if (CCW.pend().length) CCW.sync(true); } catch (e) { } }, 20000);
+// a top-up made in the wallet shows up in the game by itself (every 15 s while the game is on screen, on every relay server)
+setInterval(() => { try { if (!document.hidden && SAVE.name && navigator.onLine !== false) CCW.sync(true); } catch (e) { } }, 15000);
 const IC = {
   back: '<path d="M15 5l-7 7 7 7M8 12h13"/>', camera: '<path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/>', car: '<path d="M3 15l2-6h14l2 6v4H3z"/><circle cx="7" cy="17" r="1.6"/><circle cx="17" cy="17" r="1.6"/>',
   engine: '<path d="M5 9h3l1-2h5l1 2h3v9H5zM2 12h3M19 12h3M10 12l2-3 1 3h2l-3 4 1-3z"/>', intake: '<path d="M3 12h7M3 8h5M3 16h5"/><circle cx="16" cy="12" r="5"/><path d="M16 9v6M13 12h6"/>',
@@ -17286,6 +17434,17 @@ Object.assign(SCR, {
   UI.start();
   if (gr) setTimeout(() => UI.toast({ ok: tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account'), new: tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), off: tx('ما قدرت أوصل للنت، جرب الدخول بقوقل مرة ثانية', 'No internet, try Google sign-in again'), bad: tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), cancel: tx('ألغيت الدخول بقوقل', 'Google sign-in cancelled'), wait: tx('لحظة… نربط حساب قوقل', 'One moment… linking your Google account') }[gr], 4000), 900);
   if (gr === 'mail') setTimeout(() => UI.mailBridge(), 700);
+  // no internet: tell the player once (again each time the connection drops)
+  (() => {
+    let said = false;
+    const say = () => { if (said) return; said = true;
+      try { UI.modal(`<div class="h1">${tx('ما عندك نت', 'No internet')}</div><div class="uline"></div><p class="sub">${tx('انت ما عندك نت. لحفظ الفلوس الجديدة أو السيارات الجديدة في حسابك لازم نت، وإذا لعبت بدون نت وشريت سيارة ما راح تنحفظ عندك السيارة.', 'You have no internet. Saving new money or new cars to your account needs internet; if you play offline and buy a car, it will not be saved.')}</p><div style="display:flex"><button class="btn y" id="noNetOk" style="flex:1">${tx('طيب', 'OK')}</button></div>`, 60); $('noNetOk').onclick = () => UI.closeModal(); } catch (e) { } };
+    const check = () => { if (navigator.onLine === false) return say();
+      Promise.race([fetch(location.pathname + '?net=' + Date.now(), { method: 'HEAD', cache: 'no-store' }), new Promise((_, j) => setTimeout(() => j(new Error('to')), 8000))]).then(r => { if (!r || !r.ok) say(); }).catch(say); };
+    setTimeout(check, 2500);
+    window.addEventListener('offline', () => setTimeout(say, 300));
+    window.addEventListener('online', () => { said = false; });
+  })();
   try { if (localStorage.getItem('rpmx_gpend')) GOOG.retry(); } catch (e) { }
   try { if (localStorage.getItem('rpmx_pkpend')) PK.retry(); } catch (e) { }
   // keep screen awake while playing (where supported)
@@ -17351,7 +17510,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261204190307', busy = false, lastChk = 0;
+  var MY = '20261204225430', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
