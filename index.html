@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261204013233">
+<meta name="rpmx-build" content="20261204190307">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13523,6 +13523,42 @@ const ACC = {
   async emTopic(email) { return 'ae/' + (await this.sha('rpmx-em|' + email)).slice(0, 32); },
   async conn() { try { await Promise.race([Relay.connect(), new Promise((_, rej) => setTimeout(() => rej(new Error('to')), 8000))]); return true; } catch (e) { return false; } },
   async look(topic, ms) { let got; const off = Relay.on(topic, d => { got = d; }); await new Promise(r => setTimeout(r, ms || 2200)); off(); return got || null; },
+  // ---- an account can sit on any of the relay servers (whichever one that phone was on when it saved), so also look on the
+  //      other servers, and keep a copy in the game's own database (the same one the RPMX site uses) so it does not get lost
+  FB: 'https://rpmx-15abc-default-rtdb.firebaseio.com/rpmx_acc/',
+  fbKey(t) { return String(t).replace(/[\/.#$\[\]]/g, '_'); },
+  async fbGet(t) { try { const r = await Promise.race([fetch(this.FB + this.fbKey(t) + '.json', { cache: 'no-store' }), new Promise((_, j) => setTimeout(() => j(new Error('to')), 7000))]); if (!r.ok) return null; const d = await r.json(); return d && typeof d === 'object' ? d : null; } catch (e) { return null; } },
+  fbPut(t, d) { try { fetch(this.FB + this.fbKey(t) + '.json', { method: 'PUT', body: JSON.stringify(d) }).catch(() => { }); } catch (e) { } },
+  // a short extra connection to one relay server, only to read one kept note
+  peek(url, topic, ms) {
+    return new Promise(res => {
+      let ws = null, done = false, up = false, buf = new Uint8Array(0); const want = Relay.NS + topic;
+      const end = v => { if (done) return; done = true; clearTimeout(to); try { ws && ws.close(); } catch (e) { } res(v || null); };
+      const to = setTimeout(() => end(null), ms || 7000);
+      try { ws = new WebSocket(url, 'mqtt'); } catch (e) { return end(null); }
+      ws.binaryType = 'arraybuffer'; ws.onerror = () => end(null); ws.onclose = () => end(null);
+      ws.onopen = () => { try { ws.send(Relay.pkt(0x10, [...Relay.str('MQTT'), 4, 2, 0, 40, ...Relay.str('rpmx' + P2P.rnd(10))])); } catch (e) { end(null); } };
+      ws.onmessage = ev => {
+        const u = new Uint8Array(ev.data);
+        if (!up) { if (u[0] === 0x20 && u[3] === 0) { up = true; ws.send(Relay.pkt(0x82, [0, 1, ...Relay.str(want), 0])); setTimeout(() => end(null), 3000); } else end(null); return; }
+        const b = new Uint8Array(buf.length + u.length); b.set(buf); b.set(u, buf.length); let o = 0;
+        while (o + 2 <= b.length) {
+          let m = 1, len = 0, i = o + 1, d; do { if (i >= b.length) { buf = b.slice(o); return; } d = b[i++]; len += (d & 127) * m; m *= 128; } while (d & 128);
+          if (i + len > b.length) break;
+          if ((b[o] >> 4) === 3) { const qos = (b[o] >> 1) & 3, tl = (b[i] << 8) | b[i + 1], tp = Relay.dec.decode(b.subarray(i + 2, i + 2 + tl)); let q = i + 2 + tl; if (qos) q += 2;
+            if (tp === want) { const str = Relay.dec.decode(b.subarray(q, i + len)); let v = null; try { v = str ? JSON.parse(str) : null; } catch (e) { } return end(v); } }
+          o = i + len;
+        }
+        buf = b.slice(o);
+      };
+    });
+  },
+  // look on this phone's relay server, the other relay servers and the database at the same time; the newest copy wins
+  async find(topic, ms) {
+    const others = Relay.BROKERS.filter(u => u !== Relay.url);
+    const all = await Promise.all([this.look(topic, ms), this.fbGet(topic)].concat(others.map(u => this.peek(u, topic))));
+    let best = null; for (const d of all) if (d && (!best || (d.t || 0) > (best.t || 0))) best = d; return best;
+  },
   async aes(k) { return crypto.subtle.importKey('raw', this.unb64(k), 'AES-GCM', false, ['encrypt', 'decrypt']); },
   async pack(obj, k) {
     let data = this.enc.encode(JSON.stringify(obj)), z = 0;
@@ -13542,28 +13578,29 @@ const ACC = {
     const o = this.saveCopy(), sig = JSON.stringify(o).length + ':' + (SAVE.cash | 0) + ':' + (SAVE.xp | 0) + ':' + Object.keys(SAVE.cars || {}).length + ':' + (SAVE.name || '');
     if (!force && sig === this._sig) return true;
     this._busy = true;
-    try { if (!(await this.conn())) return false; Relay.pub('ac/' + SAVE.acc.id, await this.pack(o, SAVE.acc.key), true); this._sig = sig; SAVE.acc.at = Date.now(); persist(); return true; }
+    try { if (!(await this.conn())) return false; const pk = await this.pack(o, SAVE.acc.key); Relay.pub('ac/' + SAVE.acc.id, pk, true); this.fbPut('ac/' + SAVE.acc.id, pk); this._sig = sig; SAVE.acc.at = Date.now(); persist(); return true; }
     catch (e) { return false; } finally { this._busy = false; }
   },
   // 'ok' | 'exists' | 'off'
   async signup(email, pw) {
     if (!this.ok()) return 'off'; if (!(await this.conn())) return 'off';
     const et = await this.emTopic(email);
-    if (await this.look(et)) return 'exists';
+    if (await this.find(et)) return 'exists';
     const k = await this.derive(email, pw);
-    Relay.pub(et, { t: Date.now() }, true);
+    Relay.pub(et, { t: Date.now() }, true); this.fbPut(et, { t: Date.now() });
     SAVE.account = { email }; SAVE.acc = { id: k.id, key: k.key }; SAVE.stayLogged = true; persist();
     await this.push(true); return 'ok';
   },
   // 'ok' | 'noacc' | 'wrong' | 'off'
   async login(email, pw) {
     if (!this.ok()) return 'off'; if (!(await this.conn())) return 'off';
-    const k = await this.derive(email, pw), p = await this.look('ac/' + k.id);
-    if (!p) return (await this.look(await this.emTopic(email), 1200)) ? 'wrong' : 'noacc';
+    const k = await this.derive(email, pw), p = await this.find('ac/' + k.id);
+    if (!p) return (await this.find(await this.emTopic(email), 1200)) ? 'wrong' : 'noacc';
     let o; try { o = await this.unpack(p, k.key); } catch (e) { return 'wrong'; }
     const keepSet = SAVE.settings; _applySave(o);
     SAVE.settings = Object.assign({}, SAVE.settings, { relay: keepSet.relay });   // the account's settings, but keep this phone's connection choice
     SAVE.account = { email }; SAVE.acc = { id: k.id, key: k.key, at: p.t }; SAVE.stayLogged = true; SAVE.setupDone = true; persist();
+    await this.push(true);   // keep it on this phone's server and in the database from now on
     return 'ok';
   },
 };
@@ -13599,6 +13636,7 @@ const GOOG = {
       await new Promise(r => setTimeout(r, 4000));
       if (await ACC.conn()) { const r = await this.link(pend); try { localStorage.removeItem('rpmx_gpend'); } catch (e) { }
         if (r === 'ok') { UI.toast(tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account'), 2500); setTimeout(() => location.reload(), 1500); }
+        else if (r === 'mail') UI.mailBridge();
         else if (r === 'new') { UI.toast(tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), 3500); if (typeof UI.welcomeStep === 'function' && document.getElementById('sWelcome') && document.getElementById('sWelcome').classList.contains('on')) UI.welcomeStep(); }
         else UI.toast(tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), 3500);
         return; }
@@ -13607,12 +13645,14 @@ const GOOG = {
     UI.toast(tx('ما قدرت أوصل للنت، جرب الدخول بقوقل مرة ثانية', 'No internet, try Google sign-in again'), 4000);
   },
   async link(p) {
-    const k = await ACC.derive('g:' + p.sub, 'rpmx-google|' + p.sub), c = await ACC.look('ac/' + k.id), email = String(p.email || '').toLowerCase();
+    const k = await ACC.derive('g:' + p.sub, 'rpmx-google|' + p.sub), c = await ACC.find('ac/' + k.id), email = String(p.email || '').toLowerCase();
     if (c) {   // account already there: bring its progress to this phone
       let o; try { o = await ACC.unpack(c, k.key); } catch (e) { return 'bad'; }
       const keepSet = SAVE.settings; _applySave(o); SAVE.settings = Object.assign({}, SAVE.settings, { relay: keepSet.relay });
-      SAVE.account = { email, google: true }; SAVE.acc = { id: k.id, key: k.key, at: c.t }; SAVE.stayLogged = true; SAVE.setupDone = true; persist(); return 'ok';
+      SAVE.account = { email, google: true }; SAVE.acc = { id: k.id, key: k.key, at: c.t }; SAVE.stayLogged = true; SAVE.setupDone = true; persist(); await ACC.push(true); return 'ok';
     }
+    // no Google account yet, but this same email has an email + password account: ask its password and bring its progress over
+    if (email && !p.fresh && await ACC.find(await ACC.emTopic(email), 1500)) { try { localStorage.setItem('rpmx_gmail', JSON.stringify(p)); } catch (e) { } return 'mail'; }
     // new account: what this phone has now becomes the account's progress
     SAVE.account = { email, google: true }; SAVE.acc = { id: k.id, key: k.key }; SAVE.stayLogged = true; SAVE.setupDone = true;
     if (!SAVE.name && p.given_name) SAVE.name = String(p.given_name).replace(/[^\w؀-ۿ]/g, '').slice(0, 16);
@@ -15261,6 +15301,33 @@ const UI = {
       if (mode === 'signup') { if (SAVE.accounts[em]) return $('aErr').textContent = t('errExists'); SAVE.accounts[em] = h; }
       else { if (!SAVE.accounts[em]) return $('aErr').textContent = t('errNoAcc'); if (SAVE.accounts[em] !== h) return $('aErr').textContent = t('errWrong'); }
       SAVE.account = { email: em }; persist(); this.loadingStep();
+    };
+  },
+  // Google sign-in found an email + password account with the same email: its password brings that progress into the Google account
+  mailBridge() {
+    let p = null; try { p = JSON.parse(localStorage.getItem('rpmx_gmail') || 'null'); } catch (e) { } if (!p || !p.sub) return;
+    const em = String(p.email || '').toLowerCase(), inp = 'width:100%;direction:ltr;text-align:center;font-size:16px;padding:12px;margin:6px 0;background:#0b0b0e;border:1px solid var(--line2);color:#fff';
+    const done = () => { try { localStorage.removeItem('rpmx_gmail'); } catch (e) { } };
+    const fresh = async () => { done(); this.closeModal(); const r = await GOOG.link(Object.assign({}, p, { fresh: true }));
+      this.toast(r === 'new' ? tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account') : r === 'ok' ? tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account') : tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), 3500);
+      if (r === 'ok') setTimeout(() => location.reload(), 1200); else if (r === 'new' && $('sWelcome') && $('sWelcome').classList.contains('on')) this.welcomeStep(); };
+    this.modal(`<div class="h1">${tx('عندك حساب بهذا الإيميل', 'You have an account with this email')}</div><div class="uline"></div>
+      <p class="sub">${tx('لقينا حساب مسجّل من قبل بالإيميل', 'We found an account registered with')} <b dir="ltr">${esc(em)}</b>. ${tx('اكتب كلمة السر حقه، ويرجع لك تقدمك كله (الفلوس والسيارات) وينربط بحساب قوقل، وبعدها تدخل بقوقل على طول.', 'Type its password: all your progress comes back and is linked to Google, so next time Google is enough.')}</p>
+      <input id="gmPw" type="password" autocomplete="current-password" placeholder="${tx('كلمة السر', 'Password')}" style="${inp}">
+      <div id="gmErr" style="min-height:1.5em;color:#ff6b6b;font:700 calc(1.8*var(--s))/1.5 var(--fa);text-align:center"></div>
+      <div style="display:flex;gap:8px"><button class="btn y" id="gmGo" style="flex:1">${tx('رجّع تقدمي', 'Bring my progress')}</button><button class="btn o" id="gmNo" style="flex:1">${tx('ابدأ من جديد', 'Start fresh')}</button></div>`, 60, () => fresh());
+    $('gmNo').onclick = () => fresh();
+    $('gmGo').onclick = async () => {
+      const pw = $('gmPw').value, er = $('gmErr'), b = $('gmGo'); if (pw.length < 6) return er.textContent = t('errPass');
+      b.disabled = true; b.textContent = tx('لحظة…', 'One moment…');
+      const r = await ACC.login(em, pw);
+      if (r === 'ok') {
+        const k = await ACC.derive('g:' + p.sub, 'rpmx-google|' + p.sub);
+        SAVE.account = { email: em, google: true }; SAVE.acc = { id: k.id, key: k.key }; SAVE.stayLogged = true; SAVE.setupDone = true; persist();
+        await ACC.push(true); done(); this.closeModal(); this.toast(tx('رجع تقدمك وانربط بحساب قوقل', 'Your progress is back and linked to Google'), 2500); setTimeout(() => location.reload(), 1200); return;
+      }
+      b.disabled = false; b.textContent = tx('رجّع تقدمي', 'Bring my progress');
+      er.textContent = r === 'wrong' ? tx('كلمة السر غلط', 'Wrong password') : r === 'noacc' ? tx('ما لقيت الحساب، جرب مرة ثانية', 'Account not found, try again') : tx('ما قدرت أوصل للخادم، تأكد من النت', 'Could not reach the server, check your internet');
     };
   },
   emailDialog(mode) {
@@ -17218,6 +17285,7 @@ Object.assign(SCR, {
   let gr = null; try { gr = await GOOG.catchBack(); } catch (e) { gr = 'bad'; }
   UI.start();
   if (gr) setTimeout(() => UI.toast({ ok: tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account'), new: tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), off: tx('ما قدرت أوصل للنت، جرب الدخول بقوقل مرة ثانية', 'No internet, try Google sign-in again'), bad: tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), cancel: tx('ألغيت الدخول بقوقل', 'Google sign-in cancelled'), wait: tx('لحظة… نربط حساب قوقل', 'One moment… linking your Google account') }[gr], 4000), 900);
+  if (gr === 'mail') setTimeout(() => UI.mailBridge(), 700);
   try { if (localStorage.getItem('rpmx_gpend')) GOOG.retry(); } catch (e) { }
   try { if (localStorage.getItem('rpmx_pkpend')) PK.retry(); } catch (e) { }
   // keep screen awake while playing (where supported)
@@ -17283,7 +17351,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261204013233', busy = false, lastChk = 0;
+  var MY = '20261204190307', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
