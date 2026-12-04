@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261204225430">
+<meta name="rpmx-build" content="20261204231635">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13501,7 +13501,8 @@ const Relay = {
   sub(t, again) { const id = this.pid = (this.pid % 60000) + 1; this.raw(this.pkt(0x82, [id >> 8, id & 255, ...this.str(t), 0])); },
   unsub(t) { const id = this.pid = (this.pid % 60000) + 1; this.raw(this.pkt(0xA2, [id >> 8, id & 255, ...this.str(t)])); },
   on(t, f) { t = this.NS + t; const h = { t, f }; this.hs.push(h); if (!this.hs.some(x => x !== h && x.t === t)) this.sub(t); return () => { this.hs = this.hs.filter(x => x !== h); if (!this.hs.some(x => x.t === t)) this.unsub(t); }; },
-  pub(t, d, retain) { const body = [...this.str(this.NS + t), ...(d === null ? [] : this.enc.encode(JSON.stringify(d)))]; this.raw(this.pkt(0x30 | (retain ? 1 : 0), body)); },
+  bytes(t, d) { const tb = this.enc.encode(this.NS + t), pb = d === null ? new Uint8Array(0) : this.enc.encode(JSON.stringify(d)), b = new Uint8Array(2 + tb.length + pb.length); b[0] = tb.length >> 8; b[1] = tb.length & 255; b.set(tb, 2); b.set(pb, 2 + tb.length); return b; },
+  pub(t, d, retain) { this.raw(this.pkt(0x30 | (retain ? 1 : 0), this.bytes(t, d))); },
   key(n) { return String(n || '').trim().toLowerCase().replace(/[\s/+#]+/g, '_').slice(0, 20) || 'x'; },
   // ---- presence: so friends can find you by name
   presence() { if (!this.ok || !Net.me) return; this.pub('u/' + this.key(SAVE.name), { name: SAVE.name || 'DRIVER', id: Net.me.id, t: Date.now(), room: this.room ? this.room.code : null, rn: this.room ? (this.room.host ? 1 + Object.keys(this.players).length : (this.room.n || 2)) : 0, lv: UI.level ? UI.level() : 1 }, true); },
@@ -13517,7 +13518,7 @@ const Relay = {
       ws.onmessage = ev => {
         const u = new Uint8Array(ev.data);
         if (!up) { if (u[0] === 0x20 && u[3] === 0) { up = true;
-            try { for (const [t, d] of pubs || []) ws.send(this.pkt(0x31, [...this.str(this.NS + t), ...(d === null ? [] : this.enc.encode(JSON.stringify(d)))]));
+            try { for (const [t, d] of pubs || []) ws.send(this.pkt(0x31, this.bytes(t, d)));
               let id = 1; for (const f of subs || []) ws.send(this.pkt(0x82, [0, id++, ...this.str(this.NS + f), 0])); } catch (e) { return end(); }
             setTimeout(end, subs && subs.length ? (ms || 2500) : 600); } else end(); return; }
         const b = new Uint8Array(buf.length + u.length); b.set(buf); b.set(u, buf.length); let o = 0;
@@ -13711,6 +13712,7 @@ const ACC = {
   // upload the save (called on the menu, after a drive, and when the app goes to the background)
   async push(force) {
     if (!this.ok() || !SAVE.acc || !SAVE.acc.id || this._busy) return false;
+    if (!force && typeof Game !== 'undefined' && Game.mode === 'drive' && !Game.paused && !document.hidden) return false;   // never while driving
     const o = this.saveCopy(), sig = JSON.stringify(o).length + ':' + (SAVE.cash | 0) + ':' + (SAVE.xp | 0) + ':' + Object.keys(SAVE.cars || {}).length + ':' + (SAVE.name || '');
     if (!force && sig === this._sig) return true;
     this._busy = true;
@@ -16191,9 +16193,9 @@ const CCW = {
 // keep the wallet balance fresh from the server
 setTimeout(() => { try { CCW.sync(); CCW.codes(); } catch (e) { } }, 4000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') try { CCW.sync(true); } catch (e) { } });
-setInterval(() => { try { if (CCW.pend().length) CCW.sync(true); } catch (e) { } }, 20000);
+setInterval(() => { try { if (CCW.pend().length && !(Game.mode === 'drive' && !Game.paused)) CCW.sync(true); } catch (e) { } }, 20000);
 // a top-up made in the wallet shows up in the game by itself (every 15 s while the game is on screen, on every relay server)
-setInterval(() => { try { if (!document.hidden && SAVE.name && navigator.onLine !== false) CCW.sync(true); } catch (e) { } }, 15000);
+setInterval(() => { try { if (!document.hidden && SAVE.name && navigator.onLine !== false && !(Game.mode === 'drive' && !Game.paused)) CCW.sync(true); } catch (e) { } }, 15000);
 const IC = {
   back: '<path d="M15 5l-7 7 7 7M8 12h13"/>', camera: '<path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/>', car: '<path d="M3 15l2-6h14l2 6v4H3z"/><circle cx="7" cy="17" r="1.6"/><circle cx="17" cy="17" r="1.6"/>',
   engine: '<path d="M5 9h3l1-2h5l1 2h3v9H5zM2 12h3M19 12h3M10 12l2-3 1 3h2l-3 4 1-3z"/>', intake: '<path d="M3 12h7M3 8h5M3 16h5"/><circle cx="16" cy="12" r="5"/><path d="M16 9v6M13 12h6"/>',
@@ -17510,7 +17512,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261204225430', busy = false, lastChk = 0;
+  var MY = '20261204231635', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
