@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261204231635">
+<meta name="rpmx-build" content="20261209114032">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10100,7 +10100,7 @@ class Vehicle {
         nr.set(-gx, 1, -gz).normalize(); lift = Math.max(lift, pen * nr.y);
         vp.copy(T.w).cross(r).add(T.v); const vn = vp.dot(nr); if (vn >= 0) continue;
         const jn = -(1 + e) * vn / kden(nr); kick(tmp2.copy(nr).multiplyScalar(jn), r);
-        if (-vn > bigHit) { bigHit = -vn; this.crashP = [wp.x, wp.z, -nr.x, -nr.z, performance.now()]; }
+        if (-vn > bigHit) { bigHit = -vn; this.crashP = [wp.x, wp.z, -nr.x, -nr.z, performance.now()]; this.crashP3 = [wp.x, wp.y, wp.z, -nr.x, -nr.y, -nr.z, performance.now()]; }
         vp.copy(T.w).cross(r).add(T.v); tv.copy(vp).addScaledVector(nr, -vp.dot(nr)); const vt = tv.length();
         if (vt > 1e-3) { tv.multiplyScalar(1 / vt); const jt = Math.min(vt / kden(tv), mu * jn); kick(tmp2.copy(tv).multiplyScalar(-jt), r); }
       }
@@ -10208,7 +10208,7 @@ class Vehicle {
       // soft dune sand: a hard (full) tyre cuts in and ploughs, a let-down tyre floats on top
       const softW = surf === 'sand' && world && world.softAt ? world.softAt(gx, gz) : 0, full = 1 - defl;
       w.soft = softW;
-      const rr = surf === 'sand' ? 0.055 + softW * 0.1 * full + (this.sink || 0) * 0.5 * (1 - defl * 0.5) : 0.013;
+      const rr = surf === 'sand' ? 0.055 + softW * full * (this.awd ? 0.1 : 0.3) + (this.sink || 0) * 0.5 * (1 - defl * 0.5) : 0.013;   // two-wheel drive on hard tyres ploughs
       // relaxed slip (stable at low speed)
       const vref = Math.max(Math.abs(uLong), 1.2);
       const sx = 0.32, sy = 0.55;
@@ -10223,7 +10223,7 @@ class Vehicle {
         const loadSens = 1 - 0.07 * (w.Fz / (m * G / 4) - 1);
         const shape = Math.sin(1.36 * Math.atan(2.28 * sN));
         const slideDrop = 1 - (1 - (w.front ? this.slideF : this.slideR)) * clamp((Math.hypot(w.w * w.r - uLong, uLat) - 2) / 10, 0, 1); // rubber friction falls with sliding speed
-        const F = mu * (1 - softW * 0.24 * full) * loadSens * slideDrop * w.Fz * shape;
+        const F = mu * (1 - softW * full * (this.awd ? 0.24 : 0.42)) * loadSens * slideDrop * w.Fz * shape;
         Fx = F * nx / sN; Fy = -F * ny / sN;
       }
       // rolling resistance
@@ -10357,8 +10357,9 @@ class Vehicle {
       const hFL = world.heightAt(W[0].gx, W[0].gz, y0), hFR = world.heightAt(W[1].gx, W[1].gz, y0), hRL = world.heightAt(W[2].gx, W[2].gz, y0), hRR = world.heightAt(W[3].gx, W[3].gz, y0);
       W[0].gh = hFL; W[1].gh = hFR; W[2].gh = hRL; W[3].gh = hRR;
       const tp = Math.atan2((hFL + hFR - hRL - hRR) / 2, this.L), tr = Math.atan2((hFL + hRL - hFR - hRR) / 2, this.track);
-      const kk = 1 - Math.exp(-dt / 0.06);
+      const kk = this.inAir ? 0 : 1 - Math.exp(-dt / 0.06);   // flying: the car keeps the angle it took off with (the nose drops a little)
       this.tPitch += (tp - this.tPitch) * kk; this.tRoll += (tr - this.tRoll) * kk;
+      if (this.inAir) { this.tPitch = clamp(this.tPitch - dt * .12, -.75, .75); this.tRoll = clamp(this.tRoll, -.6, .6); }
       // soft sand: spinning the wheels on the spot digs the car in (tagreez); rolling with grip climbs out again
       if (world.softAt) {
         let soft = 0; for (const w of W) soft += world.softAt(w.gx, w.gz) / 4;
@@ -10369,8 +10370,8 @@ class Vehicle {
         // full tyres dig in much sooner (less wheelspin is enough) and faster; let down (16) they float
         const full = 1 - defl, sT = 2.2 - full * 1.3, k = (this.awd ? .6 : 1) * (this.lowMul > 1 ? .7 : 1) * (this.diffLock ? .7 : 1);
         if (soft > .04 && spin > sT && sp < 6) this.sink += dt * .1 * soft * (1 - defl * .7) * (1 + full * 1.2) * k * Math.min(2, (spin - sT) / 3 + .3);
-        else if (soft > .04 && full > .5 && thr > .3 && sp < 3) this.sink += dt * .045 * soft * full * k;   // heavy car on hard tyres pushing slowly: the sand gives way under it
-        else if (spin <= sT && sp > .15) this.sink -= dt * .15 * (1 + defl * 1.5) * (this.awd ? 1.4 : 1) * Math.min(1, sp / 1.0) * (1 - full * soft * .5);
+        else if (soft > .04 && full > .5 && thr > .3 && sp < (this.awd ? 3 : 5)) this.sink += dt * (this.awd ? .045 : .12) * soft * full * k;   // heavy car on hard tyres pushing slowly: the sand gives way under it
+        else if (spin <= sT && sp > .15) this.sink -= dt * .15 * (1 + defl * 1.5) * (this.awd ? 1.4 : 1) * Math.min(1, sp / 1.0) * (1 - full * soft * (this.awd ? .5 : .85));
         if (sp > 5) this.sink -= dt * .15;
         if (world.ladderAt) { let onL = 0; for (const w of W) if (world.ladderAt(w.gx, w.gz)) onL++; if (onL) this.sink -= dt * .35 * onL / 4; }   // on the sand ladders the tyres climb out
         this.sink = clamp(this.sink, 0, 1);
@@ -10383,6 +10384,7 @@ class Vehicle {
       // simple vertical: follow the ground, allow short airtime over crests
       if (this.py > gy + 0.02) { this.vy -= G * dt; this.py += this.vy * dt; if (this.py <= gy) { this.py = gy; this.vy = 0; } }
       else { const nvy = (gy - this.py) / dt; this.vy = Math.min(nvy, 12); this.py = gy; }
+      this.inAir = this.py > gy + 0.12;
       FzL -= m * G * Math.sin(this.tPitch); FxL -= m * G * Math.sin(this.tRoll);
     }
     // ---------- body ----------
@@ -10495,6 +10497,9 @@ class Vehicle {
     // solid things placed by the game itself (fuel stations, car wash, service van, recovery truck)
     if (typeof OBST !== 'undefined' && OBST.list.length) OBST.hit(this);
     this.rollCheck(dt, vL, vF);
+    // dug into the sand: the car is held in place (it cannot slide sideways, and barely rolls)
+    const sk = this.sink || 0; if (sk > .2 && !this.tum) { const c2 = Math.cos(this.yaw), s2 = Math.sin(this.yaw); let f2 = this.vx * s2 + this.vz * c2, l2 = this.vx * c2 - this.vz * s2;
+      l2 *= 1 - Math.min(1, dt * sk * 9); f2 *= 1 - Math.min(1, dt * sk * 1.6); this.vx = f2 * s2 + l2 * c2; this.vz = f2 * c2 - l2 * s2; this.r *= 1 - Math.min(1, dt * sk * 5); }
   }
   // what can throw the car over: a tyre bursting at speed (it pulls hard to that side, then may roll),
   // a hard hit at speed, or sliding sideways fast on a dune slope
@@ -11580,7 +11585,7 @@ const DSR = {
     this.helpCheck(dt, stuck);
     this.tracks(sink);
     { const pk = $('dsPick'), P = SIM.ped; let near = false; if (pk && SIM.walking && P) for (const set of this.lad().placed) for (const b of set) if (Math.hypot(b.x - P.position.x, b.z - P.position.z) < 3.2) near = true; if (pk) pk.style.display = near ? '' : 'none'; }
-    this.mounds(sink);
+    this.mounds(sink, dt);
     if (this.scene) this.sceneUpdate(dt);
     // keep the talk bubble over the tow man's head
     const bb = $('dsBub'); if (this.man && this.bub) { const p = this.man.position.clone(); p.y += 2.05; p.project(Game.camera); if (p.z < 1) { bb.style.left = ((p.x + 1) / 2 * 100) + '%'; bb.style.top = ((1 - p.y) / 2 * 100) + '%'; bb.classList.add('on'); bb.textContent = this.bub; } else bb.classList.remove('on'); } else bb.classList.remove('on');
@@ -11599,11 +11604,17 @@ const DSR = {
       this._tr.add(i, w.gx, w.gz, g, .28 + defl * .12, dep); });
   },
   // sand piled around the tyres when the car digs itself in
-  mounds(sink) {
-    const W = Game.world, v = Game.veh; if (!W || !W.scene) return;
-    if (!this._mo) { const g = new THREE.ConeGeometry(.75, .5, 14, 1, true), m = new THREE.MeshStandardMaterial({ color: 0xd2a467, roughness: 1, side: THREE.DoubleSide }); this._mo = [0, 1, 2, 3].map(() => { const o = new THREE.Mesh(g, m); o.visible = false; return o; }); }
-    this._mo.forEach((o, i) => { if (o.parent !== W.scene) W.scene.add(o); const w = v.wheels[i]; if (!w || sink < .12 || w.gx === undefined) { o.visible = false; return; }
-      const k = Math.min(1, (sink - .12) / .7); o.visible = true; o.position.set(w.gx, W.terrainAt(w.gx, w.gz) - .05 + k * .1, w.gz); o.scale.set(.8 + k * .5, .3 + k * 1.1, 1 + k * .7); o.rotation.y = v.yaw; });
+  mounds(sink, dt) {
+    const W = Game.world, v = Game.veh; if (!W || !W.scene) return; dt = Math.min(.1, dt || .016);
+    if (!this._mo) { const g = new THREE.ConeGeometry(.75, .5, 14, 1, true), m = new THREE.MeshStandardMaterial({ color: 0xd2a467, roughness: 1, side: THREE.DoubleSide }); this._mo = [0, 1, 2, 3].map(() => { const o = new THREE.Mesh(g, m); o.visible = false; return o; }); this._ms = [0, 1, 2, 3].map(() => ({ on: false, left: false, k: 0, x: 0, z: 0, yaw: 0 })); }
+    this._mo.forEach((o, i) => { if (o.parent !== W.scene) W.scene.add(o); const w = v.wheels[i], m = this._ms[i]; if (!w || w.gx === undefined) { o.visible = false; return; }
+      const want = sink >= .12 && v.speed < 2.2 ? Math.min(1, (sink - .12) / .7) : 0;
+      if (m.on && !m.left && Math.hypot(w.gx - m.x, w.gz - m.z) > .45) m.left = true;          // the tyre moved off its heap: the heap stays behind
+      if (want > 0 && (!m.on || (m.left && m.k < .05))) { m.on = true; m.left = false; m.k = 0; m.x = w.gx; m.z = w.gz; m.yaw = v.yaw; }   // a new heap where the tyre is digging now
+      const tk = m.on && !m.left ? want : 0; m.k += (tk - m.k) * Math.min(1, dt * (tk > m.k ? .9 : .35));
+      if (m.on && m.k < .02 && tk === 0) m.on = false;
+      if (!m.on) { o.visible = false; return; }
+      const k = m.k; o.visible = true; o.position.set(m.x, W.terrainAt(m.x, m.z) - .05 + k * .1, m.z); o.scale.set(.8 * k + k * .5, .3 * k + k * 1.1, k + k * .7); o.rotation.y = m.yaw; });
   },
   // digging out by hand: each go takes a bit of the sand away from the wheels
   dig() {
@@ -12197,23 +12208,41 @@ class CarView {
   // what a very hard hit does besides the dents: cracked glass, smashed lamps and panels knocked ajar on that side (lp / ln in the car's own frame)
   crashFx(lp, ln, force) {
     const B = this.box, P = lp.clone().applyMatrix4(this.root.matrixWorld), R = 1.1 + Math.min(1.2, (force - 12) * .06), tmp = new THREE.Vector3();
-    const lightNames = new Set(Object.values(this.spec.lights || {}).flat());
+    const lightNames = new Set(Object.values(this.spec.lights || {}).flat()); let shat = false;
     this.bodyHolder.traverse(o => {
       if (!o.isMesh || o.userData.smashed) return; if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
       tmp.copy(o.geometry.boundingSphere.center).applyMatrix4(o.matrixWorld); const near = tmp.distanceTo(P) - o.geometry.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() * .5 < R;
       if (!near) return; const mn = o.material && o.material.name || '';
       if (o.material && /glass|windshield|window/i.test(mn) && o.material.transparent) {   // cracked: milky white and much less see-through
+        if (force > 21) { o.userData.smashed = 3; o.visible = false; shat = true; return; }                                  // very hard: the glass bursts out
         o.userData.m0 = o.material; o.material = o.material.clone(); o.material.color.set(0xdfe6ea); o.material.opacity = Math.max(o.material.opacity, .72); o.material.roughness = .9; o.userData.smashed = 1;
       } else if (lightNames.has(mn) || /light|lamp|signal|beam|led|flsr|flishr/i.test(mn)) { o.userData.smashed = 2; o.visible = false; }
     });
     // a panel on the hit side pops open a little
     const k = Math.abs(ln.z) > Math.abs(ln.x) ? (ln.z > 0 ? 'hood' : 'trunk') : (ln.x > 0 ? (lp.z > 0 ? 'door_FL' : 'door_RL') : (lp.z > 0 ? 'door_FR' : 'door_RR'));
     if (this.parts[k] && this.parts[k].target < .1) { this.parts[k].target = k.startsWith('door') ? .28 : .18; this.parts[k].crash = true; }
+    // a very hard hit (or a second hard hit on the same panel) tears it off the car
+    const pk = this.parts[k]; if (pk) { pk.hits = (pk.hits || 0) + 1; if (force > 19 || (pk.hits >= 2 && force > 14)) this.tearOff(k, ln, force); }
+    // bits of plastic fly where it hit
+    try { const vb = new THREE.Vector3((Game.veh.vx || 0) * .5, 0, (Game.veh.vz || 0) * .5); DEBRIS.shards(P, Math.min(16, 5 + ((force - 12) | 0)), vb, false); if (shat) DEBRIS.shards(P.clone().add(new THREE.Vector3(0, .5, 0)), 18, vb, true); } catch (e) { }
+  }
+  // a door / bonnet / boot comes off and flies off the car, then lies on the ground
+  tearOff(k, ln, force) {
+    const p = this.parts[k]; if (!p || p.gone || !p.node || !p.node.visible || typeof DEBRIS === 'undefined') return false;
+    const n = p.node; this.root.updateMatrixWorld(true); n.updateMatrixWorld(true);
+    const c = n.clone(true); n.matrixWorld.decompose(c.position, c.quaternion, c.scale);
+    const dir = ln.clone().transformDirection(this.root.matrixWorld), v = Game.veh;
+    const vel = new THREE.Vector3((v.vx || 0) * .7, 1.5 + Math.random() * 2.5, (v.vz || 0) * .7).addScaledVector(dir, 2 + force * .12);
+    n.visible = false; p.gone = true; p.target = 0; p.cur = 0;
+    DEBRIS.add(c, vel, new THREE.Vector3((Math.random() - .5) * 7, (Math.random() - .5) * 7, (Math.random() - .5) * 7), 150, false);
+    try { UI.toast(k.startsWith('door') ? 'طار الباب! 💥' : k === 'hood' ? 'طار الكبوت! 💥' : 'طارت الشنطة! 💥', 1600); } catch (e) { }
+    return true;
   }
   repairBody() {
     this.bodyHolder.traverse(o => { if (!o.isMesh) return; const pa = o.geometry.attributes.position; if (pa && pa.userData && pa.userData.orig) { pa.array.set(pa.userData.orig); pa.needsUpdate = true; }
-      if (o.userData.smashed === 1 && o.userData.m0) { o.material.dispose(); o.material = o.userData.m0; } if (o.userData.smashed === 2) o.visible = true; o.userData.smashed = 0; });
-    for (const k in this.parts) if (this.parts[k].crash) { this.parts[k].target = 0; this.parts[k].crash = false; }
+      if (o.userData.smashed === 1 && o.userData.m0) { o.material.dispose(); o.material = o.userData.m0; } if (o.userData.smashed === 2 || o.userData.smashed === 3) o.visible = true; o.userData.smashed = 0; });
+    for (const k in this.parts) { const pt = this.parts[k]; if (pt.crash) { pt.target = 0; pt.crash = false; } pt.hits = 0;
+      if (pt.gone) { pt.gone = false; pt.node.visible = !((this.cfg && this.cfg.off) || []).includes(k); } }
     this.dented = false;
   }
   applyLook() {
@@ -12483,7 +12512,10 @@ class CarView {
       // visual suspension: wheel follows ground while body leans -> raise/lower pivot slightly
       const side = wv.base.center[0], fz = wv.base.center[2];
       const dy = side * Math.sin(veh.roll) - fz * Math.sin(veh.pitch);
-      const gOff = !veh.tum && ph.gh !== undefined && veh.py !== undefined ? Math.max(-0.16, Math.min(0.6, ph.gh - veh.py)) : 0;   // each wheel stands on its own ground (slopes, kerbs)
+      // where this wheel's mount sits on the tilted body; the wheel stands on its own ground (slopes, kerbs) but never hangs
+      // further than the suspension lets it (so in a jump it stays under the body instead of staying behind with the ground)
+      const tilt = (fz - (veh.cgZ || 0)) * Math.sin(veh.tPitch || 0) + side * Math.sin(veh.tRoll || 0);
+      const gOff = !veh.tum && ph.gh !== undefined && veh.py !== undefined ? Math.max(tilt - 0.16, Math.min(tilt + 0.6, ph.gh - veh.py)) : 0;
       wv.piv.position.y = wv.base.radius + (wv.yo || 0) + gOff + Math.max(-0.05, Math.min(0.05, -dy * 0.15)) + (this.hydro ? this.hydro[k] || 0 : 0) * 0;
     }
     if (this.steerNode && this.steerAxis) {
@@ -14008,6 +14040,7 @@ const SIM = {
     }
     $('bEng').classList.toggle('off', !v.engineOn); $('bEng').querySelector('span').textContent = v.engineOn ? 'إطفاء' : 'تشغيل';
     v.lightsOn = cv.state.lights || cv.state.haz;
+    try { DEBRIS.update(dt); } catch (e) { }
     // crash damage: dents + tyre hits
     if (v.crash > 3.5 && !this._cr) { this._cr = .4; this.crashDamage(v.crash); } if (this._cr) { this._cr -= dt; if (this._cr <= 0) this._cr = 0; }
     // oil leak: level drops and a trail of oil drips under the engine
@@ -14043,8 +14076,10 @@ const SIM = {
     const c = Math.cos(v.yaw), s = Math.sin(v.yaw), vF = v.vx * s + v.vz * c, vL = v.vx * c - v.vz * s;
     const B = cv.box; let lp, ln;
     // the real contact point and direction from the collision, when there is one (crash-simulator style dents right where it hit)
-    const cp = v.crashP && performance.now() - v.crashP[4] < 300 ? v.crashP : null;
-    if (cp) { cv.root.updateMatrixWorld(true); lp = cv.root.worldToLocal(new THREE.Vector3(cp[0], cv.root.position.y + .65, cp[1])); lp.x = clamp(lp.x, -B.hw, B.hw); lp.z = clamp(lp.z, B.r, B.f);
+    const cp = v.crashP && performance.now() - v.crashP[4] < 300 ? v.crashP : null, c3 = v.tum && v.crashP3 && performance.now() - v.crashP3[6] < 300 ? v.crashP3 : null;
+    if (c3) { cv.root.updateMatrixWorld(true); lp = cv.root.worldToLocal(new THREE.Vector3(c3[0], c3[1], c3[2])); lp.x = clamp(lp.x, -B.hw, B.hw); lp.z = clamp(lp.z, B.r, B.f); lp.y = clamp(lp.y, .2, (B.h || 1.6) - .05);
+      ln = new THREE.Vector3(c3[3], c3[4], c3[5]).transformDirection(new THREE.Matrix4().copy(cv.root.matrixWorld).invert()).normalize(); }
+    else if (cp) { cv.root.updateMatrixWorld(true); lp = cv.root.worldToLocal(new THREE.Vector3(cp[0], cv.root.position.y + .65, cp[1])); lp.x = clamp(lp.x, -B.hw, B.hw); lp.z = clamp(lp.z, B.r, B.f);
       const yi = -v.yaw; ln = new THREE.Vector3(-cp[2], 0, -cp[3]); ln.set(ln.x * Math.cos(yi) + ln.z * Math.sin(yi), 0, -ln.x * Math.sin(yi) + ln.z * Math.cos(yi)).normalize(); }
     else if (Math.abs(vF) >= Math.abs(vL)) { lp = new THREE.Vector3((Math.random() - .5) * B.hw, .6, vF >= 0 ? B.f - .1 : B.r + .1); ln = new THREE.Vector3(0, 0, vF >= 0 ? 1 : -1); }
     else { lp = new THREE.Vector3(vL > 0 ? B.hw : -B.hw, .7, (Math.random() - .3) * (B.f - B.r) * .5); ln = new THREE.Vector3(vL > 0 ? 1 : -1, 0, 0); }
@@ -14981,9 +15016,10 @@ const Game = {
     else if (ev.lot) v.reset(140, -20, -Math.PI / 2 * 0.5);
     else v.reset(-11, -700, 0);
     if (ev.online) { const o = (Math.random() - .5) * 1.5, f = 10 + Math.random() * 60; v.px += Math.cos(v.yaw) * o + Math.sin(v.yaw) * f; v.pz += -Math.sin(v.yaw) * o + Math.cos(v.yaw) * f; if (W.heightAt) v.py = W.heightAt(v.px, v.pz, v.py + 1); }
-    this.smoke && this.smoke.clear(); this.skids && this.skids.clear();
+    this.smoke && this.smoke.clear(); this.skids && this.skids.clear(); try { DEBRIS.clear(); } catch (e) { }
   },
   endDrive(toMenu) {
+    try { DEBRIS.clear(); } catch (e) { }
     try { localStorage.removeItem('rpmx_inDrive'); } catch (e) { }
     { const ms = SAVE.mapStats && SAVE.mapStats[this.world.mapId || 'highway']; if (ms && this.score) { ms.top = Math.max(ms.top, this.score.topKmh || 0); ms.dist += this.dist || 0; ms.time += this.runT || 0; this.dist = 0; this.runT = 0; } }
     if (SIM.walking) { SIM.walking = false; $('hud').classList.remove('walking'); if (SIM.ped) SIM.ped.visible = false; } SIM.endJob && SIM.endJob(); persist();
@@ -17495,6 +17531,37 @@ Object.assign(SCR, {
   window.addEventListener('pointerup', () => { if (px === null) return; px = null; clearTimeout(back); back = setTimeout(() => { if (!(typeof SCR !== 'undefined' && SCR.cur)) Game.gView = Object.assign({}, Game.gView, { spin: true }); }, 6000); });
 })();
 </script>
+<script>
+// ===== bits that come off the car in a crash (doors, bonnet, glass, plastic): they fly, bounce on the ground and lie there
+const DEBRIS = {
+  list: [],
+  add(o, vel, spin, life, small) { const W = Game.world; if (!W || !W.scene) return; W.scene.add(o); this.list.push({ o, v: vel, s: spin, life: life || 90, rest: 0, small, bb: new THREE.Box3() });
+    while (this.list.length > 80) this.kill(this.list.shift()); },
+  kill(d) { if (d.o.parent) d.o.parent.remove(d.o); },
+  clear() { this.list.forEach(d => this.kill(d)); this.list = []; },
+  shards(p, n, vBase, glass) {
+    if (!this.geo) { this.geo = new THREE.BoxGeometry(1, 1, 1); this.mGlass = new THREE.MeshStandardMaterial({ color: 0xd6e8f0, roughness: .08, metalness: .3, transparent: true, opacity: .8 }); this.mDark = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: .75 }); this.mGrey = new THREE.MeshStandardMaterial({ color: 0x6b6b6b, roughness: .6 }); }
+    for (let i = 0; i < n; i++) {
+      const o = new THREE.Mesh(this.geo, glass ? this.mGlass : (Math.random() < .6 ? this.mDark : this.mGrey)), sc = glass ? .03 + Math.random() * .06 : .05 + Math.random() * .14;
+      o.scale.set(sc, glass ? .008 : sc * (.25 + Math.random() * .5), sc * (.6 + Math.random())); o.position.set(p.x + (Math.random() - .5) * .7, p.y + (Math.random() - .3) * .5, p.z + (Math.random() - .5) * .7);
+      this.add(o, new THREE.Vector3((Math.random() - .5) * 7, 1.5 + Math.random() * 4.5, (Math.random() - .5) * 7).add(vBase), new THREE.Vector3((Math.random() - .5) * 16, (Math.random() - .5) * 16, (Math.random() - .5) * 16), 14 + Math.random() * 8, true);
+    }
+  },
+  update(dt) {
+    if (!this.list.length) return; dt = Math.min(.05, dt); const W = Game.world, v0 = Game.veh;
+    const gh = (x, z, y) => W && W.heightAt ? W.heightAt(x, z, y) : ((v0 && v0._spawnY) || 0);
+    for (let i = this.list.length - 1; i >= 0; i--) { const d = this.list[i]; d.life -= dt;
+      if (d.life <= 0) { this.kill(d); this.list.splice(i, 1); continue; }
+      if (d.small && d.life < 2) d.o.scale.multiplyScalar(1 - dt * 1.5);
+      if (d.rest > 1) continue;
+      d.v.y -= 9.81 * dt; d.o.position.addScaledVector(d.v, dt); d.o.rotation.x += d.s.x * dt; d.o.rotation.y += d.s.y * dt; d.o.rotation.z += d.s.z * dt;
+      d.bb.setFromObject(d.o); const g = gh(d.o.position.x, d.o.position.z, d.o.position.y + 1);
+      if (d.bb.min.y < g) { d.o.position.y += g - d.bb.min.y; if (d.v.y < 0) d.v.y = -d.v.y * .25; d.v.x *= .55; d.v.z *= .55; d.s.multiplyScalar(.45);
+        if (d.v.length() < .6) { d.rest += dt * 6; d.v.set(0, 0, 0); d.s.set(0, 0, 0); } }
+    }
+  },
+};
+</script>
 <script>(function () {
   if (!('serviceWorker' in navigator)) return;
   var h = location.hostname; if (location.protocol !== 'https:' && h !== 'localhost' && h !== '127.0.0.1') return;
@@ -17512,7 +17579,7 @@ Object.assign(SCR, {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261204231635', busy = false, lastChk = 0;
+  var MY = '20261209114032', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
