@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261209114032">
+<meta name="rpmx-build" content="20261212205846">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10158,13 +10158,13 @@ class Vehicle {
     }
     // steering (rate limited, speed sensitive when assist on)
     const target = inp.steer;
-    const rate = (Math.sign(target) !== Math.sign(this.steerIn) && Math.abs(target) > 0.01) ? 4.2 : (Math.abs(target) > Math.abs(this.steerIn) ? 2.6 : 3.6);
+    const rate = ((Math.sign(target) !== Math.sign(this.steerIn) && Math.abs(target) > 0.01) ? 4.2 : (Math.abs(target) > Math.abs(this.steerIn) ? 2.6 : 3.6)) * (this.real ? .75 : 1);
     this.steerIn += clamp(target - this.steerIn, -rate * dt, rate * dt);
     let maxA = (this.steerLock || s.steerMax) * Math.PI / 180;
     let sa = this.steerIn * maxA;
     if (inp.assist) {
       // at speed a real driver only needs a few degrees: wheel angle for ~0.9 g plus the tyre's slip angle
-      const lim = this.drifting ? maxA * clamp(1 - spd / 38, 0.32, 1) : Math.min(maxA, this.hajwala ? Math.max(maxA * 0.16, this.L * 16 / Math.max(spd * spd, 1) + 0.06) : Math.max(maxA * 0.035, this.L * 6 / Math.max(spd * spd, 1) + 0.012));
+      const lim = this.drifting ? maxA * clamp(1 - spd / 38, 0.32, 1) : Math.min(maxA, this.hajwala && !this.real ? Math.max(maxA * 0.16, this.L * 16 / Math.max(spd * spd, 1) + 0.06) : Math.max(maxA * 0.035, this.L * 6 / Math.max(spd * spd, 1) + 0.012));
       // allow full lock when counter-steering a slide
       const bodySlip = Math.atan2(vL, Math.max(spd, 2));
       const counter = Math.sign(sa) === Math.sign(bodySlip) && Math.abs(bodySlip) > 0.12;
@@ -10179,7 +10179,7 @@ class Vehicle {
     W[1].steer = Math.sign(sa) * (sa > 0 ? outer : inner);
     W[2].steer = W[3].steer = 0;
     // what you see: in a hajwala slide the front wheels point where the car is going (natural counter-steer), plus your steering
-    { let vis = sa; if (this.hajwala && (this._hjG || 0) > 0) { const sl0 = Math.atan2(vL, Math.max(Math.abs(vF), 2)); vis = clamp(sa * .35 + sl0 * this._hjG, -maxA, maxA); }
+    { let vis = sa; if (this.hajwala && !this.real && (this._hjG || 0) > 0) { const sl0 = Math.atan2(vL, Math.max(Math.abs(vF), 2)); vis = clamp(sa * .35 + sl0 * this._hjG, -maxA, maxA); }
       this.steerVisF = (this.steerVisF || 0) + (vis - (this.steerVisF || 0)) * Math.min(1, dt * 10); }
 
     // ---------- normal loads (with smoothed accel = suspension lag) ----------
@@ -10208,7 +10208,7 @@ class Vehicle {
       // soft dune sand: a hard (full) tyre cuts in and ploughs, a let-down tyre floats on top
       const softW = surf === 'sand' && world && world.softAt ? world.softAt(gx, gz) : 0, full = 1 - defl;
       w.soft = softW;
-      const rr = surf === 'sand' ? 0.055 + softW * full * (this.awd ? 0.1 : 0.3) + (this.sink || 0) * 0.5 * (1 - defl * 0.5) : 0.013;   // two-wheel drive on hard tyres ploughs
+      const rr = surf === 'sand' ? 0.055 + softW * full * (this.awd ? (this.lowMul > 1 ? .07 : .1) : (this.real ? .38 : .3)) + (this.sink || 0) * (this.real ? .65 : .5) * (1 - defl * 0.5) : 0.013;   // two-wheel drive on hard tyres ploughs
       // relaxed slip (stable at low speed)
       const vref = Math.max(Math.abs(uLong), 1.2);
       const sx = 0.32, sy = 0.55;
@@ -10223,7 +10223,7 @@ class Vehicle {
         const loadSens = 1 - 0.07 * (w.Fz / (m * G / 4) - 1);
         const shape = Math.sin(1.36 * Math.atan(2.28 * sN));
         const slideDrop = 1 - (1 - (w.front ? this.slideF : this.slideR)) * clamp((Math.hypot(w.w * w.r - uLong, uLat) - 2) / 10, 0, 1); // rubber friction falls with sliding speed
-        const F = mu * (1 - softW * full * (this.awd ? 0.24 : 0.42)) * loadSens * slideDrop * w.Fz * shape;
+        const F = mu * (1 - softW * full * (this.awd ? (this.lowMul > 1 ? .18 : .24) : (this.real ? .5 : .42))) * loadSens * slideDrop * w.Fz * shape;
         Fx = F * nx / sN; Fy = -F * ny / sN;
       }
       // rolling resistance
@@ -10243,7 +10243,7 @@ class Vehicle {
     let thrE = thr;
     // TCS: cut throttle on wheelspin
     const driven = this.awd ? W : this.fwd ? [W[0], W[1]] : [W[2], W[3]];
-    if (this.cfg.tcs && !this.hajwala) {   // hajwala: no throttle cut, so the tyres spin up on hard throttle and keep pulling while sideways
+    if (this.cfg.tcs && (!this.hajwala || this.real)) {   // hajwala: no throttle cut, so the tyres spin up on hard throttle and keep pulling while sideways
       let ms = 0; for (const w of driven) ms = Math.max(ms, w.kap);
       if (ms > 0.14) thrE *= clamp(1 - (ms - 0.14) * 6, 0.05, 1);
     }
@@ -10298,7 +10298,8 @@ class Vehicle {
     this.tcSlip = ratio ? 1 - Math.abs(wT) / Math.max(this.we, 1) : 0;
     const Taxle = Tc * TR * ratio * (Tc > 0 ? 0.84 : 1); // driveline losses
     // split torque: front/rear (awd 40/60), then per axle diff
-    const axles = this.awd ? [[W[0], W[1], 0.4], [W[2], W[3], 0.6]] : this.fwd ? [[W[0], W[1], 1.0]] : [[W[2], W[3], 1.0]];
+    const ptc = this.awd && this.dbl && this.dbl !== 'off';   // the 4x4 lever: front and rear shafts locked together, 50/50
+    const axles = this.awd ? [[W[0], W[1], ptc ? 0.5 : 0.4], [W[2], W[3], ptc ? 0.5 : 0.6]] : this.fwd ? [[W[0], W[1], 1.0]] : [[W[2], W[3], 1.0]];
     for (const w of W) w.Td = 0;
     for (const [l, r, share] of axles) { l.Td = r.Td = Taxle * share / 2; }
     // wheel integration
@@ -10324,7 +10325,7 @@ class Vehicle {
       J = clamp(J, -cap * dt, cap * dt);
       l.w -= J / this.Iw; r.w += J / this.Iw;
     }
-    if (this.diffLock && this.awd) { const fa = (W[0].w + W[1].w) / 2, ra = (W[2].w + W[3].w) / 2, d = (fa - ra) / 2; W[0].w -= d; W[1].w -= d; W[2].w += d; W[3].w += d; }
+    if ((this.diffLock || ptc) && this.awd) { const fa = (W[0].w + W[1].w) / 2, ra = (W[2].w + W[3].w) / 2, d = (fa - ra) / 2; W[0].w -= d; W[1].w -= d; W[2].w += d; W[3].w += d; }
     // engine
     this.we += dt * (Te - Tc) / this.Ie;
     if (this.engineOn) { if (this.we < s.idle * 0.6 / RPM) { if (this.manual && this.clutchPedal && ratio !== 0 && (inp.clutch || 0) < 0.5 && spd < 1.5 && this.we < s.idle * 0.45 / RPM) this.stall(); else this.we = s.idle * 0.6 / RPM; } }
@@ -10368,7 +10369,7 @@ class Vehicle {
         this.sink = this.sink || 0;
         // spinning on the spot digs in; any real forward/back movement climbs out
         // full tyres dig in much sooner (less wheelspin is enough) and faster; let down (16) they float
-        const full = 1 - defl, sT = 2.2 - full * 1.3, k = (this.awd ? .6 : 1) * (this.lowMul > 1 ? .7 : 1) * (this.diffLock ? .7 : 1);
+        const full = 1 - defl, sT = 2.2 - full * 1.3, k = (this.awd ? (this.real ? .5 : .6) : (this.real ? 1.35 : 1)) * (this.lowMul > 1 ? (this.real ? .55 : .7) : 1) * (this.diffLock ? .7 : 1);
         if (soft > .04 && spin > sT && sp < 6) this.sink += dt * .1 * soft * (1 - defl * .7) * (1 + full * 1.2) * k * Math.min(2, (spin - sT) / 3 + .3);
         else if (soft > .04 && full > .5 && thr > .3 && sp < (this.awd ? 3 : 5)) this.sink += dt * (this.awd ? .045 : .12) * soft * full * k;   // heavy car on hard tyres pushing slowly: the sand gives way under it
         else if (spin <= sT && sp > .15) this.sink -= dt * .15 * (1 + defl * 1.5) * (this.awd ? 1.4 : 1) * Math.min(1, sp / 1.0) * (1 - full * soft * (this.awd ? .5 : .85));
@@ -10392,7 +10393,7 @@ class Vehicle {
     FzL -= aero * vF * Math.abs(vF); FxL -= aero * vL * Math.abs(vL) * 3;
     // hajwala drift help (arcade, like the Saudi drift games): the car holds its drift angle and keeps going forward
     // instead of sliding off the road; big spins are damped. off in "real" handling.
-    if (this.hajwala && spd > 4 && this.engineOn !== false) {
+    if (this.hajwala && !this.real && spd > 4 && this.engineOn !== false) {
       const slipA = Math.atan2(vL, Math.abs(vF) + 0.5), aS = Math.abs(slipA);
       const fs = clamp((spd - 8) / 6, 0, 1), kd = clamp((aS - 0.12) / 0.45, 0, 1) * fs; // low speed (donuts) stays free
       if (kd > 0) {
@@ -10413,7 +10414,7 @@ class Vehicle {
       const H = Math.atan2(this.vx, this.vz), wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
       if (this.spunOut && (spd < 3 || Math.abs(wrap(this.yaw - H)) < .45)) this.spunOut = false;
       const vS = Math.hypot(this.vx, this.vz);   // true speed: a car that is nearly sideways is still fast
-      if (this.hajwala && inp.assist !== false && vS > 8 && vF > .5 && this.engineOn !== false && !this.spunOut) {
+      if (this.hajwala && !this.real && inp.assist !== false && vS > 8 && vF > .5 && this.engineOn !== false && !this.spunOut) {
         const g = clamp((vS - 8) / 6, 0, 1), st = clamp(this.steerIn !== undefined ? this.steerIn : inp.steer, -1, 1), hb = inp.hb > 0.1 ? 1 : 0, th = Math.max(0, thr);
         if (this.Ht === undefined || this.htOff) this.Ht = H; this.htOff = false;
         let rel = wrap(this.yaw - this.Ht);
@@ -10486,8 +10487,9 @@ class Vehicle {
     this.aF += (aFl - this.aF) * k; this.aL += (aLl - this.aL) * k;
     // body roll / pitch springs
     // a real car leans ~3-4° at 1 g and settles without bouncing (no wheel lifting, no cartoon wobble)
-    const rollT = clamp(this.aL, -10.5, 10.5) * 0.0062 / (this.stiff || 1), pitchT = clamp(this.aF, -11, 11) * 0.0045 / (this.stiff || 1);
-    const wr = 2 * Math.PI * 1.5, zr = 0.72;
+    const rk = this.real ? Math.min(1.9, .9 + this.m / 2000) : 1;   // simulator: the heavier the car, the more its body moves
+    const rollT = clamp(this.aL, -10.5, 10.5) * 0.0062 * rk / (this.stiff || 1), pitchT = clamp(this.aF, -11, 11) * 0.0045 * rk / (this.stiff || 1);
+    const wr = 2 * Math.PI * (this.real ? 1.25 : 1.5), zr = this.real ? 0.55 : 0.72;
     this.rollV += dt * (wr * wr * (rollT - this.roll) - 2 * zr * wr * this.rollV); this.roll += this.rollV * dt;
     this.pitchV += dt * (wr * wr * (pitchT - this.pitch) - 2 * zr * wr * this.pitchV); this.pitch += this.pitchV * dt;
     // wheel visual rotation
@@ -11560,7 +11562,7 @@ const DSR = {
     const v = Game.veh; if (!this.is4()) return UI.toast('سيارتك ما فيها دبل (الدبل للسيارات الدفع الرباعي)', 2200);
     if (v.speed > 2) return UI.toast('وقّف السيارة عشان تحط الدبل', 1800);
     const nx = { off: 'L', L: 'H', H: 'off' }[v.dbl || 'off']; v.setDbl(nx); SND.door && SND.door(false); this.drawDbl();
-    UI.toast({ off: 'بدون دبل', L: 'دبل ثقيل (4L): قوة سحب عالية وسرعة قليلة', H: 'دبل خفيف (4H)' }[nx], 1800);
+    UI.toast({ off: '2H بدون دبل: الدفع من الخلف بس، وفي الرمل الناعم تغرز بسرعة', L: '4L دبل ثقيل: الكفرات الأربعة مقفولة مع بعض، سحب قوي وسرعة قليلة، يطلّعك من الغرز', H: '4H دبل خفيف: الكفرات الأربعة تسحب، تمشي في الرمل بسرعة عادية' }[nx], 3200);
   },
   drawDbl() { const m = Game.veh.dbl || 'off'; $('dsDblL').textContent = { off: '2H', L: '4L', H: '4H' }[m]; $('dsDblT').textContent = { off: 'بدون دبل', L: 'دبل ثقيل', H: 'دبل خفيف' }[m]; $('dsDbl').classList.toggle('lit', m !== 'off'); },
   air() {
@@ -14508,7 +14510,7 @@ const PLATE_L = [['ا', 'A'], ['ب', 'B'], ['ح', 'J'], ['د', 'D'], ['ر', 'R']
 const AR_D = '٠١٢٣٤٥٦٧٨٩';
 const SIM2 = {
   mode: 'comfort', locked: false, alarmT: 0, mech: null, park: null, t0100: null, best: {},
-  MODES: { eco: { n: 'اقتصادي', p: .82, curve: 1.6 }, comfort: { n: 'مريح', p: 1, curve: 1.15 }, sport: { n: 'رياضي', p: 1.06, curve: .72 } },
+  MODES: { eco: { n: 'اقتصادي (محاكي)', p: 1, curve: 1.3 }, comfort: { n: 'مريح', p: 1, curve: 1.15 }, sport: { n: 'رياضي', p: 1.06, curve: .72 } },
   init() {
     const ICO2 = {
       mMode: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M4 17a8 8 0 1116 0"/><path d="M12 17l4-6"/><circle cx="12" cy="17" r="1.6" fill="#fff"/></svg>',
@@ -14526,11 +14528,11 @@ const SIM2 = {
     tap('mPlate', () => this.platePanel()); tap('mMech', () => this.callMechanic()); tap('mDrv', () => this.drvPanel());
     tap('bLock', () => this.toggleLock()); tap('bRemote', () => this.remoteStart());
   },
-  setMode(k) { this.mode = k; SAVE.settings.driveMode = k; persist(); const v = Game.veh; if (v) v.modeP = this.MODES[k].p; $('mMode').classList.toggle('on2', k === 'sport'); UI.toast('وضع القيادة: ' + this.MODES[k].n, 1400); },
+  setMode(k) { this.mode = k; SAVE.settings.driveMode = k; persist(); const v = Game.veh; if (v) { v.modeP = this.MODES[k].p; v.real = k === 'eco'; } $('mMode').classList.toggle('on2', k === 'sport'); UI.toast('وضع القيادة: ' + this.MODES[k].n, 1400); },
   thrMap(t) { const M = this.MODES[this.mode] || this.MODES.comfort; return t <= 0 ? 0 : Math.pow(t, M.curve); },
   steerSens(st) { const k = SAVE.settings.steerSens || 1; return clamp(st * k, -1, 1); },
   start(ev) {
-    const v = Game.veh; this.mode = SAVE.settings.driveMode || 'comfort'; v.modeP = this.MODES[this.mode].p; $('mMode').classList.toggle('on2', this.mode === 'sport');
+    const v = Game.veh; this.mode = SAVE.settings.driveMode || 'comfort'; v.modeP = this.MODES[this.mode].p; v.real = this.mode === 'eco'; $('mMode').classList.toggle('on2', this.mode === 'sport');
     this.locked = false; this.alarmT = 0; this.t0100 = null; this.topRun = 0; this.mech && this.mech.obj.removeFromParent(); this.mech = null; OBST.clear('mech'); OBST.clear('tow');
     const st = v.st; if (st) st.tires.forEach(t => { if (t.psi === undefined) t.psi = 32; });
     this.applyPlate(); this.buildPark(); this.park = this.park && this.park.obj ? Object.assign(this.park, { inside: false, t: 0 }) : this.park;
@@ -17579,7 +17581,7 @@ const DEBRIS = {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261209114032', busy = false, lastChk = 0;
+  var MY = '20261212205846', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
