@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261222214212">
+<meta name="rpmx-build" content="20261223213000">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -12012,7 +12012,10 @@ const CAR_PAINT = {
 const BODY_COL = { tahoe: 0xf3f3f1, sequoia: 0xefefed, gmc: 0xb9a37c, accent: 0x0f1012, camry: 0x0b0b0d, hilux: 0xf3f3f1, hilux97: 0xf3f3f1, tahoe15: 0x0d0d0f };
 // per-car repairs for mods with odd settings
 const MAT_FIX = { rav25: { lowMetal: 1, mats: { rav4xa50_glass: { map: null, color: 0x1a2226, opacity: .32, rough: .05, metal: 0, glass: 1 }, rav4xa50_glass_taillights: { map: null, color: 0x8a1010, opacity: .55, rough: .1 }, synth_tire_rubber: { color: 0x151515, rough: .88, metal: 0 } } }, hilux27: { lowMetal: 1 }, exped25: { lowMetal: 1 }, hilux25: { lowMetal: 1, mats: { M7Rzhlx_t5yy6: { hide: 1 } } }, bronco92: { lowMetal: 1 }, rub24: { lowMetal: 1 }, prado24: { lowMetal: 1 }, camry25: { lowMetal: 1 }, lexus: { mats: { lexus_3barh: { hide: 1 } } }, camry15: { mats: { Camry12_body: { flat: 1, solid: 1 }, Camry12_roof: { flat: 1 } } }, accent: { lowMetal: true }, camry03: { mats: { CAMRY_2004_glass_nykl: { color: 0x2a2e33, opacity: .3, glass: 1 } } }, shas06: { mats: { Almutairi_LC70_Glass_Paint: { color: 0x30343a, opacity: .32, glass: 1 }, Almutairi_LC70_Glass_Paint2: { color: 0x30343a, opacity: .32, glass: 1 } } }, gmcold: { mats: { Mcleod_hrh_chrome_ns_tint: { opacity: .38, glass: 1 } } }, rub: { mats: { landsg_skn: { map: null, color: 0xe4e4e4, metal: 1, rough: .1, solid: 1 }, landsg_tjled: { hide: 1 }, ktm_t: { map: null, color: 0x15181c, opacity: .5, glass: 1 }, kn0z_blacky: { color: 0x141414 }, landsg_iT_wood: { solid: 1 } } } };            // interior was set as metal -> looked like chrome
-const PART_FIX = { gmc: { trunk: [0, 0, -0.38] } };          // tailgate sat inside the bed
+const PART_FIX = { gmc: { trunk: [0, 0, -0.38] } };
+const EYE_FIX = { hilux: [0, .13, -.05] };
+// cars that already have their own gear stick: where it stands (in the steering wheel's frame) so the moving stick takes its place exactly
+const LEVER_FIX = { hilux: { p: [-.02, .84, .605], len: .12, knob: .024, boot: false, hide: { mat: 'KHW_LETHER', box: [-.065, .835, .555, .025, .985, .66] } } };   // the Hilux 2016 driver sits higher and a bit further back          // tailgate sat inside the bed
 class CarView {
   constructor(gltf, spec, cfg, opts) {
     this.spec = spec; this.cfg = cfg;
@@ -12208,6 +12211,72 @@ class CarView {
       if (moved) { pa.needsUpdate = true; g.computeBoundingSphere(); this.dented = true; }
     });
   }
+  // ---------- the driver's arms seen from the driver's seat: both hands on the wheel and turning with it; on every gear change
+  //            the hand next to the gear stick goes to the knob, moves the stick into the new gear and comes back to the wheel
+  updateArms(veh, dt, on) {
+    if (!this.steerNode || !this.steerAxis || !this.geom.steer || !this.steerNode.parent) return;
+    if (!this._arms) {
+      if (!on) return;
+      const skin = new THREE.MeshStandardMaterial({ color: 0xc28f63, roughness: .7 }), cloth = new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: .92 }), dark = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: .45, metalness: .25 });
+      const cyl = new THREE.CylinderGeometry(1, 1, 1, 14, 1, false), sph = new THREE.SphereGeometry(1, 16, 12), G = new THREE.Group();
+      const mk = (geo, mat) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; G.add(m); return m; };
+      const arm = () => ({ up: mk(cyl, cloth), fo: mk(cyl, cloth), el: mk(sph, cloth), cuff: mk(cyl, cloth), hand: mk(sph, skin), fing: mk(sph, skin), th: mk(sph, skin) });
+      const st = this.geom.steer.center, lever = new THREE.Group(), LF = LEVER_FIX[this.spec && this.spec.id], len = LF ? LF.len : .2, kr = LF ? LF.knob : .031;
+      if (LF) lever.position.set(LF.p[0], LF.p[1], LF.p[2]); else lever.position.set(st[0] * .14, st[1] - .36, st[2] - .3);
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(.009, .013, len, 10), dark); rod.position.y = len / 2; lever.add(rod);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(kr, 14, 10), dark); knob.position.y = len + kr * .5; knob.scale.set(1, .85, 1.15); lever.add(knob);
+      if (!LF || LF.boot !== false) { const boot = new THREE.Mesh(new THREE.ConeGeometry(.055, .07, 12), dark); boot.position.y = .025; lever.add(boot); }
+      G.add(lever); this.steerNode.parent.add(G);
+      // the car's own (still) stick is tucked away while ours is shown, so there is only one stick and it moves
+      const hides = [];
+      if (LF && LF.hide) { const P = this.steerNode.parent; P.updateMatrixWorld(true); const inv = P.matrixWorld.clone().invert(), bx = LF.hide.box, v = new THREE.Vector3();
+        this.bodyHolder.traverse(o => { if (!o.isMesh || !o.material || o.material.name !== LF.hide.mat) return; const geo = o.geometry, Pa = geo.attributes.position, m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+          const inB = i => { v.fromBufferAttribute(Pa, i).applyMatrix4(m); return v.x > bx[0] && v.y > bx[1] && v.z > bx[2] && v.x < bx[3] && v.y < bx[4] && v.z < bx[5]; };
+          const n = Pa.count, inside = new Uint8Array(n); let any = 0; for (let i = 0; i < n; i++) if (inB(i)) { inside[i] = 1; any++; } if (!any) return;
+          const idx0 = geo.index ? geo.index.array : (() => { const a = new Uint32Array(n); for (let i = 0; i < n; i++) a[i] = i; return a; })(), idx1 = idx0.slice(); let cut = 0;
+          for (let t = 0; t + 2 < idx1.length; t += 3) if (inside[idx1[t]] && inside[idx1[t + 1]] && inside[idx1[t + 2]]) { idx1[t + 1] = idx1[t + 2] = idx1[t]; cut++; }
+          if (cut) hides.push({ geo, a0: geo.index || new THREE.BufferAttribute(idx0, 1), a1: new THREE.BufferAttribute(idx1, 1) }); }); }
+      this._arms = { G, L: arm(), R: arm(), lever, knob, kY: len + kr * .5, hides, hid: false, gear: veh.gear, sh: null, lx: 0, lz: 0, look: 0 };
+    }
+    const A = this._arms; A.G.visible = !!on;
+    if (A.hides.length && A.hid !== !!on) { A.hid = !!on; for (const h of A.hides) h.geo.setIndex(on ? h.a1 : h.a0); }
+    if (!on) return;
+    const V = (x, y, z) => new THREE.Vector3(x, y, z), Y = V(0, 1, 0), ax = this.steerAxis, c = this.steerNode.position;
+    const vUp = Y.clone().addScaledVector(ax, -ax.y).normalize(), uL = ax.clone().cross(vUp).normalize(); if (uL.x < 0) uL.negate();
+    const turn = new THREE.Quaternion().setFromAxisAngle(ax, clamp(veh.steer * 14, -1.7, 1.7)), r = .175;
+    const rim = (side) => { const a = side > 0 ? 1.05 : 1.05; const o = vUp.clone().multiplyScalar(Math.cos(a) * r).addScaledVector(uL, side * Math.sin(a) * r).applyQuaternion(turn); return c.clone().add(o).addScaledVector(ax, .025); };
+    const st = this.geom.steer.center, EF = EYE_FIX[this.spec && this.spec.id] || [0, 0, 0], eye = V(st[0] + EF[0], st[1] + .26 + EF[1], st[2] - .62 + EF[2]);
+    const shL = eye.clone().add(V(.2, -.27, -.04)), shR = eye.clone().add(V(-.2, -.27, -.04));
+    // the gear stick: H pattern (1-2 left, 3-4 middle, 5-6 right; odd gears forward), reverse back-right
+    if (veh.gear !== A.gear) { A.gear = veh.gear; A.sh = { t: 0 }; }
+    const g = veh.gear, col = g > 0 ? Math.ceil(g / 2) - 1 : 2, tx = g === 0 ? 0 : g < 0 ? -.26 : -(col - 1) * .16, tz = g === 0 ? 0 : g < 0 ? -.3 : (g % 2 ? .3 : -.3);
+    const moveLever = !A.sh || A.sh.t > .2; if (moveLever) { const k = Math.min(1, dt * 14); A.lx += (tx - A.lx) * k; A.lz += (tz - A.lz) * k; }
+    A.lever.rotation.set(A.lz, 0, A.lx);
+    A.lever.updateMatrix(); const knobP = V(0, A.kY, 0).applyMatrix4(A.lever.matrix);
+    const shiftL = (st[0] || 1) < 0;   // right-hand-drive car: the left hand changes gear
+    let tL = rim(1), tR = rim(-1);
+    // the palm rests on top of the knob: the wrist sits just above and behind it, toward the shoulder
+    const reach = A.sh ? Math.sin(Math.PI * Math.min(1, A.sh.t / .8)) : 0, lean = V(shiftL ? .05 : -.05, -.02, .13).multiplyScalar(reach); (shiftL ? shL : shR).add(lean);
+    const shS = shiftL ? shL : shR, grip = knobP.clone().add(V(0, .042, 0)).addScaledVector(knobP.clone().sub(shS).normalize(), -.05);
+    if (A.sh) { A.sh.t += dt; const t = A.sh.t, home = shiftL ? tL : tR, ease = x => x * x * (3 - 2 * x);
+      const h = t < .2 ? home.clone().lerp(grip, ease(t / .2)) : t < .5 ? grip.clone() : home.clone().lerp(grip, 1 - ease(Math.min(1, (t - .5) / .3)));
+      if (shiftL) tL = h; else tR = h; if (t > .8) A.sh = null; }
+    // a quick glance down at the gear stick while shifting by hand (manual gearbox), so you see the hand take the knob
+    const lw = A.sh && veh.manual && A.sh.t < .6 ? 1 : 0; A.look += (lw - A.look) * Math.min(1, dt * (lw ? 9 : 6)); A.lookX = (st[0] || 1) > 0 ? -1 : 1;
+    const seg = (m, a, b, rad) => { const L = a.distanceTo(b); m.position.copy(a).lerp(b, .5); m.scale.set(rad, L, rad); m.quaternion.setFromUnitVectors(Y, b.clone().sub(a).normalize()); };
+    const ik = (arm, S, T, pole) => {
+      const a = .33, b = .32, d = Math.min(S.distanceTo(T), (a + b) * .995), dir = T.clone().sub(S).normalize(), W = S.clone().addScaledVector(dir, d);
+      const ca = (a * a + d * d - b * b) / (2 * a * d), sa = Math.sqrt(Math.max(0, 1 - ca * ca)), pp = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+      const E = S.clone().addScaledVector(dir, a * ca).addScaledVector(pp, a * sa), fd = W.clone().sub(E).normalize();
+      seg(arm.up, S.clone().addScaledVector(E.clone().sub(S).normalize(), -.08), E, .055); seg(arm.fo, E, W, .045); arm.el.position.copy(E); arm.el.scale.setScalar(.055);
+      seg(arm.cuff, W.clone().addScaledVector(fd, -.035), W.clone().addScaledVector(fd, .005), .048);
+      const q = new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), fd);
+      arm.hand.position.copy(W).addScaledVector(fd, .05); arm.hand.quaternion.copy(q); arm.hand.scale.set(.044, .03, .06);
+      arm.fing.position.copy(W).addScaledVector(fd, .1).add(V(0, -.012, 0)); arm.fing.quaternion.copy(q); arm.fing.scale.set(.042, .024, .035);
+      arm.th.position.copy(W).addScaledVector(fd, .06).add(V(0, .022, 0)); arm.th.quaternion.copy(q); arm.th.scale.set(.016, .016, .035);
+    };
+    ik(A.L, shL, tL, V(1, -1.2, -.2)); ik(A.R, shR, tR, V(-1, -1.2, -.2));
+  }
   // what a very hard hit does besides the dents: cracked glass, smashed lamps and panels knocked ajar on that side (lp / ln in the car's own frame)
   crashFx(lp, ln, force) {
     const B = this.box, P = lp.clone().applyMatrix4(this.root.matrixWorld), R = 1.1 + Math.min(1.2, (force - 12) * .06), tmp = new THREE.Vector3();
@@ -12223,9 +12292,9 @@ class CarView {
     });
     // a panel on the hit side pops open a little
     const k = Math.abs(ln.z) > Math.abs(ln.x) ? (ln.z > 0 ? 'hood' : 'trunk') : (ln.x > 0 ? (lp.z > 0 ? 'door_FL' : 'door_RL') : (lp.z > 0 ? 'door_FR' : 'door_RR'));
-    if (this.parts[k] && this.parts[k].target < .1) { this.parts[k].target = k.startsWith('door') ? .28 : .18; this.parts[k].crash = true; }
+    if (this.parts[k] && this.parts[k].target < .1) { this.parts[k].target = k.startsWith('door') ? .28 : k === 'hood' && force > 15 ? .42 : .18; this.parts[k].crash = true; }
     // a very hard hit (or a second hard hit on the same panel) tears it off the car
-    const pk = this.parts[k]; if (pk) { pk.hits = (pk.hits || 0) + 1; if (force > 19 || (pk.hits >= 2 && force > 14)) this.tearOff(k, ln, force); }
+    const pk = this.parts[k]; if (pk) { pk.hits = (pk.hits || 0) + 1; const lim = k === 'hood' ? 27 : 19; if (force > lim || (pk.hits >= (k === 'hood' ? 3 : 2) && force > 14)) this.tearOff(k, ln, force); }
     // bits of plastic fly where it hit
     try { const vb = new THREE.Vector3((Game.veh.vx || 0) * .5, 0, (Game.veh.vz || 0) * .5); DEBRIS.shards(P, Math.min(16, 5 + ((force - 12) | 0)), vb, false); if (shat) DEBRIS.shards(P.clone().add(new THREE.Vector3(0, .5, 0)), 18, vb, true); } catch (e) { }
   }
@@ -13811,7 +13880,7 @@ const GOOG = {
       if (await ACC.conn()) { const r = await this.link(pend); try { localStorage.removeItem('rpmx_gpend'); } catch (e) { }
         if (r === 'ok') { UI.toast(tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account'), 2500); setTimeout(() => location.reload(), 1500); }
         else if (r === 'mail') UI.mailBridge();
-        else if (r === 'new') { UI.toast(tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), 3500); if (typeof UI.welcomeStep === 'function' && document.getElementById('sWelcome') && document.getElementById('sWelcome').classList.contains('on')) UI.welcomeStep(); }
+        else if (r === 'new') { UI.toast(tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), 3500); if (typeof UI.welcomeStep === 'function' && document.getElementById('sWelcome') && document.getElementById('sWelcome').classList.contains('on')) UI.welcomeStep(); if (!SAVE.wpw && !SAVE.wpwAsked) setTimeout(() => UI.wpwFlow(true), 2500); }
         else UI.toast(tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), 3500);
         return; }
     }
@@ -14090,7 +14159,11 @@ const SIM = {
     const wp = lp.clone().applyMatrix4(cv.root.matrixWorld).applyMatrix4(inv), wn = ln.clone().transformDirection(cv.root.matrixWorld).transformDirection(inv);
     // strong crashes crumple the body a lot: a deep main dent, a wider soft one and creases around it
     const F = Math.max(0, force - 3);
-    cv.dent(wp, wn, Math.min(.62, F * .034), .45 + Math.min(1.1, F * .06));
+    cv.dent(wp, wn, Math.min(.85, F * .042), .5 + Math.min(1.35, F * .07));
+    // a hard hit on the nose: the bonnet folds up in the middle and the front end is pushed in
+    if (force > 12 && ln.z > .6) { const up = new THREE.Vector3(0, -1, 0).transformDirection(cv.root.matrixWorld).transformDirection(inv);
+      const hp = new THREE.Vector3(lp.x * .3, (B.h || 1.5) * .62, B.f - .75).applyMatrix4(cv.root.matrixWorld).applyMatrix4(inv); cv.dent(hp, up, Math.min(.3, F * .014), .55 + Math.min(.4, F * .02));
+      cv.dent(wp.clone().addScaledVector(wn, -.55), wn, Math.min(.35, F * .016), .8 + Math.min(.6, F * .03)); }
     if (force > 7) { const wp2 = wp.clone().addScaledVector(wn, -.3); cv.dent(wp2, wn, Math.min(.3, F * .016), .6 + Math.min(.9, F * .04));
       const side = new THREE.Vector3(wn.z, 0, -wn.x); for (const k of [-1, 1]) cv.dent(wp.clone().addScaledVector(side, k * (.35 + Math.random() * .3)).addScaledVector(new THREE.Vector3(0, 1, 0), (Math.random() - .5) * .3), wn, Math.min(.22, F * .011), .35 + Math.random() * .25); }
     // very hard hits: glass cracks, lamps on that side break, panels pop open, the camera shakes
@@ -15175,6 +15248,7 @@ const Game = {
     const v = this.veh, cam = this.camera, cv = this.carView;
     const mode = CAMS[this.camMode];
     if (cv && cv.setInside) cv.setInside(mode === 'interior');
+    if (cv && cv.updateArms) try { cv.updateArms(v, dt, mode === 'interior' && !(typeof SIM !== 'undefined' && SIM.walking)); } catch (e) { if (!this._armE) { this._armE = 1; console.error(e); } }
     if (cv && mode === 'interior' && cv.renderMirrors && this.world) try { cv.renderMirrors(this.renderer, this.world.scene, this.veh); } catch (e) { if (!this._mirE) { this._mirE = 1; console.error(e); } }
     const sy = Math.sin(v.yaw), cy = Math.cos(v.yaw);
     // follow heading blends toward velocity direction when sliding (drift cam)
@@ -15202,14 +15276,15 @@ const Game = {
       fov = 58 + Math.min(v.hajwala ? 5 : 10, v.speed * .18);
     } else if (mode === 'interior' || mode === 'hood') {
       const st = cv.geom.steer;
-      const EF = ({ hilux: [0, .13, -.05] })[cv.spec && cv.spec.id] || [0, 0, 0];   // the Hilux 2016 driver sits higher and a bit further back
+      const EF = EYE_FIX[cv.spec && cv.spec.id] || [0, 0, 0];   // some drivers sit higher / further back
       const local = mode === 'interior' ? new THREE.Vector3((st ? st.center[0] : .42) + EF[0], (st ? st.center[1] : 1.2) + .26 + EF[1], (st ? st.center[2] : .3) - .62 + EF[2])
         : new THREE.Vector3(0, (st ? st.center[1] : 1.25) + .2, (st ? st.center[2] : .4) + 1.05);
       const m = cv.pivotHolder.children[0];
       cv.root.updateMatrixWorld(true);
       const wp = local.clone(); m.localToWorld(wp);
       cam.position.copy(wp);
-      const fwd = new THREE.Vector3(0, mode === 'interior' ? -.06 : -.04, 1); const q = new THREE.Quaternion(); m.getWorldQuaternion(q); fwd.applyQuaternion(q);
+      const AR = mode === 'interior' && cv._arms && cv._arms.G.visible ? cv._arms : null, lk = AR ? AR.look || 0 : 0;
+      const fwd = new THREE.Vector3((AR ? AR.lookX : 0) * lk * .32, (mode === 'interior' ? -.06 : -.04) - lk * .72, 1); const q = new THREE.Quaternion(); m.getWorldQuaternion(q); fwd.applyQuaternion(q);
       cam.lookAt(wp.clone().add(fwd)); fov = mode === 'interior' ? 66 : 62;
     } else if (mode === 'side') {
       const a = v.yaw + Math.PI / 2 + Math.sin(this.t * .25) * .6;
@@ -15359,17 +15434,17 @@ const UI = {
   },
   closeModal() { $('modal').classList.remove('on'); },
   // ---------------- boot flow ----------------
-  // the game is closed while it is being worked on; the developer opens it on his phone with a 7-digit code
-  LOCKED: false, LOCK_H: 'e14d0950f8e4cc001e8517c3b0591570383e58a0df9ed4157ca4eaa7b48bf68c',
+  // the game is closed while it is being worked on; the developer opens it on his phone with an 8-digit code
+  LOCKED: true, LOCK_H: 'fc2d0ff544ef51520dd2ccf9060fa3aa7483386b30c3ebb07f5d5eeeedfc0b3c',
   lockStep() {
     let L = $('sLock'); if (!L) { L = document.createElement('div'); L.className = 'layer'; L.id = 'sLock'; document.body.appendChild(L); }
     L.innerHTML = `<div class="wbg" style="background-image:url('${this.bgPick()}')"></div><div class="wcard lockc"><div class="lkic">🔒</div><b>${tx('اللعبة مقفلة حالياً', 'The game is closed for now')}</b><p>${tx('نجهّز لكم تحديث جديد… تعال بعدين إن شاء الله', 'A new update is on the way… come back later')}</p>
-      <button class="link" id="lkShow">${tx('الرمز', 'Code')}</button><div id="lkBox" style="display:none"><input id="lkIn" inputmode="numeric" maxlength="7" dir="ltr" placeholder="•••••••"><button class="btn y" id="lkGo">${tx('دخول', 'Enter')}</button><small id="lkErr"></small></div></div>`;
+      <button class="link" id="lkShow">${tx('الرمز', 'Code')}</button><div id="lkBox" style="display:none"><input id="lkIn" inputmode="numeric" maxlength="8" dir="ltr" placeholder="••••••••"><button class="btn y" id="lkGo">${tx('دخول', 'Enter')}</button><small id="lkErr"></small></div></div>`;
     this.show('sLock');
     $('lkShow').onclick = () => { $('lkBox').style.display = 'block'; $('lkIn').focus(); };
     const go = async () => {
       const v = ($('lkIn').value || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g, '');
-      if (v.length !== 7) { $('lkErr').textContent = tx('الرمز ٧ أرقام', 'The code is 7 digits'); return; }
+      if (v.length !== 8) { $('lkErr').textContent = tx('الرمز ٨ أرقام', 'The code is 8 digits'); return; }
       const h = await ACC.sha('rpmx-lock|' + v);
       if (h !== this.LOCK_H) { $('lkErr').textContent = tx('الرمز غلط', 'Wrong code'); $('lkIn').value = ''; return; }
       try { localStorage.setItem('rpmx_unlock', h); } catch (e) { }
@@ -15476,7 +15551,7 @@ const UI = {
       const btn = $('aSubmit'), lab = btn.textContent; btn.disabled = true; btn.textContent = tx('لحظة…', 'One moment…');
       const r = mode === 'signup' ? await ACC.signup(em, pw) : await ACC.login(em, pw);
       btn.disabled = false; btn.textContent = lab;
-      if (r === 'ok') { if (mode === 'login') { location.reload(); return; } this.loadingStep(); return; }
+      if (r === 'ok') { if (mode === 'login') { location.reload(); return; } this.loadingStep(); if (!SAVE.wpw && !SAVE.wpwAsked) setTimeout(() => this.wpwFlow(true), 6000); return; }
       if (r !== 'off') return $('aErr').textContent = r === 'exists' ? t('errExists') : r === 'noacc' ? tx('ما فيه حساب بهذا الإيميل', 'No account with this email') : t('errWrong');
       // no internet: this phone only, as before
       const h = await hashPass(pw);
@@ -15485,6 +15560,60 @@ const UI = {
       SAVE.account = { email: em }; persist(); this.loadingStep();
     };
   },
+  // ---------- wallet password: the wallet asks for it when someone types your player name, so nobody else can spend your balance
+  wpwWhy: 'لأنك لو أظهرت اسمك للناس، واسمك هذا مربوط بالمحفظة وفيها فلوس، أي أحد يقدر يدخل المحفظة بنفس اسمك ويشتري بفلوسك. كلمة السر تأمّن حسابك في المحفظة: لو غيّرت جوالك وتبي تدخل المحفظة، تكتب اسمك اللي في لعبة RPMX، وبعدها تطلب منك كلمة السر عشان تتأكد إنك انت. تكتب كلمة السر اللي بتسجلها الحين، أو تضغط «ما حطيت كلمة سر»: إذا كنت صادق وما حطيت كلمة سر يدخلك على حسابك في المحفظة، أما إذا كنت حاط كلمة سر يقول لك «خطأ، انت حاط كلمة سر». وانت بكيفك: تحط كلمة سر أو لا.',
+  wpwWhy2: 'كلمة السر تشتغل مع حساب المحفظة: إذا فتحت حساب في المحفظة وكتبت اسمك اللي في لعبة RPMX، تطلب منك كلمة السر عشان تأمّن حسابك. لو أظهرت اسم حسابك، الناس كلهم يقدرون يدخلون باسمك ويصرفون فلوسك، فعشان كذا تحط كلمة سر: المحفظة تطلبها منهم، وهم ما يعرفونها، فما يقدرون يدخلون. ما يدخل إلا اللي يعرف كلمة السر، وهو انت بس، اللي سويتها.',
+  wpwLabel() { return SAVE.wpw ? tx('شوف كلمة السر', 'Show password') : tx('أنشئ كلمة سر دخول', 'Create a login password'); },
+  async wpwNote() { if (!SAVE.wpw || !SAVE.name) return null; const e = new TextEncoder(), base = await crypto.subtle.importKey('raw', e.encode(String(SAVE.wpw)), 'PBKDF2', false, ['deriveBits']);
+    const b = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: e.encode('rpmx-wpw|' + NameReg.low(SAVE.name)), iterations: 100000, hash: 'SHA-256' }, base, 256));
+    return { h: [...b].map(x => x.toString(16).padStart(2, '0')).join(''), v: 2, name: SAVE.name, t: Date.now() }; },
+  async wpwPublish() { try { const n = await this.wpwNote(); if (!n) return; const tp = 'cc/pw/' + Relay.key(SAVE.name); if (await ACC.conn()) { Relay.pub(tp, n, true); Relay.pubAll([[tp, n]]); } ACC.fbPut(tp, n); } catch (e) { } },
+  async wpwFlow(fromNew) {
+    if (SAVE.wpw) return this.wpwShow();
+    if (!SAVE.name) return this.toast(tx('اختر اسمك في اللعبة أول', 'Pick your player name first'), 2500);
+    if (navigator.onLine === false) return this.toast(tx('تأكد إن النت شغال وجرب مرة ثانية', 'Check your internet and try again'), 2500);
+    this.toast(tx('لحظة… أشيّك على حسابك في المحفظة', 'One moment… checking your wallet account'), 1800);
+    let has = false; try { has = NameReg.low(CCW.load().player || '') === NameReg.low(SAVE.name); if (!has) { await ACC.conn(); has = !!(await ACC.find('cc/a/' + Relay.key(SAVE.name), 1800)); } } catch (e) { }
+    if (!has) return this.wpwNoWallet(fromNew);
+    this.wpwCreate(fromNew);
+  },
+  wpwNoWallet(fromNew) {
+    this.modal(`<div class="h1">${tx('افتح حساب في المحفظة', 'Open a wallet account')}</div><div class="uline"></div>
+      <p class="sub">${tx('افتح حساب في المحفظة عشان تقدر تسوي كلمة سر وتأمّن حسابك اللي في المحفظة.', 'Open a wallet account so you can make a password and protect it.')}</p>
+      <button class="btn o" id="wpWhy2" style="width:100%;white-space:normal;line-height:1.5">${tx('وش فايدة إني أسوي كلمة سر، وليش لازم أفتح محفظة عشان أسوي كلمة سر؟', 'Why make a password, and why do I need a wallet first?')}</button>
+      <p class="sub" id="wpWhyT" style="display:none;line-height:1.8">${this.wpwWhy2}</p>
+      <div style="display:flex;gap:8px;margin-top:10px"><button class="btn y" id="wpOpen" style="flex:1">${tx('افتح المحفظة', 'Open the wallet')}</button><button class="btn o" id="wpLater" style="flex:1">${tx('بعدين', 'Later')}</button></div>`, 60);
+    $('wpWhy2').onclick = () => { const e = $('wpWhyT'); e.style.display = e.style.display === 'none' ? 'block' : 'none'; };
+    $('wpOpen').onclick = () => { location.href = 'https://tgfhudeyf.github.io/cc/?g=rpmx'; };
+    $('wpLater').onclick = () => this.closeModal();
+  },
+  wpwCreate(fromNew) {
+    const inp = 'width:100%;direction:ltr;text-align:center;font-size:22px;letter-spacing:.3em;padding:12px;margin:6px 0;background:#0b0b0e;border:1px solid var(--line2);color:#fff';
+    this.modal(`<div class="h1">${tx('أنشئ كلمة سر دخول', 'Create a login password')}</div><div class="uline"></div>
+      <p class="sub">${fromNew ? tx('تبي تحط كلمة سر دخول لحسابك في المحفظة؟', 'Do you want a login password for your wallet account?') : tx('كم الرقم اللي تبيه كلمة سر؟', 'Which number do you want as your password?')}</p>
+      <div style="display:flex;gap:8px;align-items:center"><input id="wpIn" inputmode="numeric" maxlength="7" placeholder="•••••••" style="${inp};flex:1"><button class="btn o sm" id="wpWhy">${tx('ليش؟', 'Why?')}</button></div>
+      <p class="sub" id="wpWhyT" style="display:none;line-height:1.8">${this.wpwWhy}</p>
+      <small style="display:block;color:var(--mut);line-height:1.7;margin:4px 0">${tx('الشروط: ٧ أرقام إنقليزية، ولا تشارك الرمز مع أحد. إذا بدّلت جوالك: افتح المحفظة، اكتب اسمك اللي في اللعبة، وبعدها كلمة السر.', 'Rules: 7 digits, never share it. New phone? Open the wallet, type your player name, then this password.')}</small>
+      <div id="wpErr" style="min-height:1.4em;color:#ff6b6b;text-align:center;font-weight:700"></div>
+      <button class="btn y" id="wpGo" style="width:100%">${tx('احفظ كلمة السر', 'Save password')}</button>
+      <button class="link" id="wpNo" style="display:block;margin:10px auto 0">${tx('لا تسوي كلمة سر', 'No password')}</button>`, 60);
+    $('wpWhy').onclick = () => { const e = $('wpWhyT'); e.style.display = e.style.display === 'none' ? 'block' : 'none'; };
+    $('wpNo').onclick = () => { SAVE.wpwAsked = true; persist(); this.closeModal(); };
+    $('wpGo').onclick = async () => {
+      const v = ($('wpIn').value || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g, '');
+      if (v.length !== 7) return $('wpErr').textContent = tx('كلمة السر لازم تكون ٧ أرقام', 'The password must be 7 digits');
+      SAVE.wpw = v; SAVE.wpwAsked = true; persist(); await this.wpwPublish(); if (SAVE.acc) ACC.push(true);
+      this.closeModal(); this.toast(tx('انحفظت كلمة السر 🔐 حسابك في المحفظة صار آمن', 'Password saved 🔐 your wallet account is protected'), 3200); this.wpwRefresh();
+    };
+  },
+  wpwShow() {
+    this.modal(`<div class="h1">${tx('كلمة السر حقتك', 'Your password')}</div><div class="uline"></div>
+      <div style="direction:ltr;text-align:center;font:900 calc(4.6*var(--s))/1.4 var(--fa);letter-spacing:.25em;color:#fff;margin:8px 0">${esc(SAVE.wpw)}</div>
+      <small style="display:block;color:var(--mut);line-height:1.7">${tx('لا تشارك الرمز مع أحد. إذا بدّلت جوالك: افتح المحفظة، اكتب اسمك اللي في اللعبة، وبعدها كلمة السر هذي.', 'Never share it. New phone? Open the wallet, type your player name, then this password.')}</small>
+      <button class="btn y" id="wpOk" style="width:100%;margin-top:12px">${tx('طيب', 'OK')}</button>`, 50);
+    $('wpOk').onclick = () => this.closeModal();
+  },
+  wpwRefresh() { ['accPw', 'pfPw'].forEach(id => { const b = $(id); if (b) b.textContent = this.wpwLabel(); }); },
   // Google sign-in found an email + password account with the same email: its password brings that progress into the Google account
   mailBridge() {
     let p = null; try { p = JSON.parse(localStorage.getItem('rpmx_gmail') || 'null'); } catch (e) { } if (!p || !p.sub) return;
@@ -15527,7 +15656,7 @@ const UI = {
       b.disabled = true; b.textContent = tx('لحظة…', 'One moment…');
       const r = mode === 'signup' ? await ACC.signup(em, pw) : await ACC.login(em, pw);
       b.disabled = false; b.textContent = mode === 'signup' ? tx('سجّل', 'Sign up') : tx('دخول', 'Log in');
-      if (r === 'ok') { this.closeModal(); if (mode === 'login') { this.toast(tx('رجع تقدمك من حسابك', 'Your progress is back'), 2000); setTimeout(() => location.reload(), 900); } else { this.toast(tx('تم! تقدمك محفوظ في حسابك', 'Done! Your progress is saved to your account'), 3000); this.refreshTop(); } return; }
+      if (r === 'ok') { this.closeModal(); if (mode === 'login') { this.toast(tx('رجع تقدمك من حسابك', 'Your progress is back'), 2000); setTimeout(() => location.reload(), 900); } else { this.toast(tx('تم! تقدمك محفوظ في حسابك', 'Done! Your progress is saved to your account'), 3000); this.refreshTop(); if (!SAVE.wpw && !SAVE.wpwAsked) setTimeout(() => this.wpwFlow(true), 2500); } return; }
       er.textContent = r === 'exists' ? tx('هذا الإيميل مسجّل من قبل، سجّل دخول', 'This email is already registered, log in') : r === 'noacc' ? tx('ما فيه حساب بهذا الإيميل', 'No account with this email') : r === 'wrong' ? tx('كلمة السر غلط', 'Wrong password') : tx('ما قدرت أوصل للخادم، تأكد من النت', 'Could not reach the server, check your internet');
     };
   },
@@ -15880,7 +16009,7 @@ const UI = {
         <div class="mrow"><span style="flex:1">${t('units')}</span><div class="opts"><span class="opt${S.units === 'kmh' ? ' on' : ''}" data-un="kmh">${t('kmh')}</span><span class="opt${S.units === 'mph' ? ' on' : ''}" data-un="mph">${t('mph')}</span></div></div>`;
       if (tab === 'l') body = `<div class="langs">${LANGS.map(([c, n]) => `<div class="card${c === LANG ? ' sel' : ''}" data-l="${c}"><div class="chk">✓</div><div class="n">${n}</div></div>`).join('')}</div>`;
       if (tab === 'a') { const em = SAVE.account && !SAVE.account.guest ? SAVE.account.email : '', at = SAVE.acc && SAVE.acc.at;
-        body = (em ? `<div class="mrow"><span style="flex:1"><b style="direction:ltr;unicode-bidi:isolate">${esc(em)}</b><br><small style="color:var(--mut)">${SAVE.acc ? tx('تقدمك محفوظ في حسابك', 'Your progress is saved to your account') + (at ? ' · ' + new Date(at).toLocaleString(LANG === 'ar' ? 'ar-SA' : 'en', { dateStyle: 'short', timeStyle: 'short' }) : '') : tx('حساب على هذا الجوال بس', 'Account on this phone only')}</small></span>${SAVE.acc ? `<button class="btn o sm" id="accSync">${tx('احفظ الحين', 'Save now')}</button>` : `<button class="btn y sm" id="accReg">${tx('ارفعه لحسابك', 'Move it online')}</button>`}<button class="btn o sm" id="logout">${t('logout')}</button></div>`
+        body = `<div class="mrow"><span style="flex:1">🔐 ${tx('كلمة سر دخول المحفظة', 'Wallet login password')}<br><small style="color:var(--mut)">${SAVE.wpw ? tx('حسابك في المحفظة محمي بكلمة سر', 'Your wallet account is protected') : tx('تحمي حسابك في المحفظة لو أحد كتب اسمك', 'Protects your wallet account if someone types your name')}</small></span><button class="btn ${SAVE.wpw ? 'o' : 'y'} sm" id="accPw">${this.wpwLabel()}</button></div>` + (em ? `<div class="mrow"><span style="flex:1"><b style="direction:ltr;unicode-bidi:isolate">${esc(em)}</b><br><small style="color:var(--mut)">${SAVE.acc ? tx('تقدمك محفوظ في حسابك', 'Your progress is saved to your account') + (at ? ' · ' + new Date(at).toLocaleString(LANG === 'ar' ? 'ar-SA' : 'en', { dateStyle: 'short', timeStyle: 'short' }) : '') : tx('حساب على هذا الجوال بس', 'Account on this phone only')}</small></span>${SAVE.acc ? `<button class="btn o sm" id="accSync">${tx('احفظ الحين', 'Save now')}</button>` : `<button class="btn y sm" id="accReg">${tx('ارفعه لحسابك', 'Move it online')}</button>`}<button class="btn o sm" id="logout">${t('logout')}</button></div>`
           : `<div class="mrow"><span style="flex:1">${t('guest')}<br><small style="color:var(--mut)">${tx('سجّل حسابك بالإيميل عشان ما يروح تقدمك، وتقدر تدخل من أي جوال', 'Sign up with email so your progress is kept and you can play on any phone')}</small></span><button class="btn y sm" id="accReg">${tx('سجّل بالإيميل', 'Sign up with email')}</button><button class="btn o sm" id="accIn">${tx('عندي حساب', 'I have an account')}</button><button class="btn o sm" id="accG">${tx('قوقل', 'Google')}</button>${PK.ok() ? `<button class="btn o sm" id="accPK">${tx('بصمة الوجه', 'Face ID')}</button>` : ''}</div>`) + `
         <div class="mrow"><span style="flex:1">${t('ads')}</span><div class="opts"><span class="opt${SAVE.adsConsent ? ' on' : ''}" data-ad="1">${t('allow')}</span><span class="opt${!SAVE.adsConsent ? ' on' : ''}" data-ad="0">${t('noThanks')}</span></div></div>
         <div class="mrow"><span style="flex:1">الحفظ: ${typeof CLOUD !== 'undefined' && CLOUD.ref ? 'في حسابك (يبقى لو طلعت)' : 'في جوالك'}</span><button class="btn o sm" id="sCopy">نسخ رمز الحفظ</button><button class="btn o sm" id="sLoad">استرجاع برمز</button></div>
@@ -15907,6 +16036,7 @@ const UI = {
       const lo = $('logout'); if (lo) lo.onclick = async () => { if (SAVE.acc) await ACC.push(true); SAVE.account = null; SAVE.acc = null; persist(); this.closeModal(); Game.mode = 'boot'; this.authStep(); };
       const ar = $('accReg'); if (ar) ar.onclick = () => this.emailDialog('signup'); const ag = $('accG'); if (ag) ag.onclick = () => GOOG.start(); const ap = $('accPK'); if (ap) ap.onclick = async () => { const r = await PK.create(); PK.say(r, () => this.settings('a')); };
       const ai = $('accIn'); if (ai) ai.onclick = () => this.emailDialog('login');
+      const apw = $('accPw'); if (apw) apw.onclick = () => this.wpwFlow(false);
       const as = $('accSync'); if (as) as.onclick = async () => { as.disabled = true; const ok = await ACC.push(true); this.toast(ok ? tx('انحفظ تقدمك في حسابك', 'Saved to your account') : tx('ما قدرت أحفظ، تأكد من النت', 'Could not save, check your internet'), 2500); this.settings('a'); };
       const enc = () => btoa(unescape(encodeURIComponent(JSON.stringify(Object.assign({}, SAVE, { chat: [] })))));
       const sc = $('sCopy'); if (sc) sc.onclick = async () => { const code = enc(); let ok = false; try { await navigator.clipboard.writeText(code); ok = true; } catch (_) { }
@@ -16900,7 +17030,7 @@ const SCR = {
     const ownIds = Object.keys(SAVE.cars);
     this.paint(this.top('user', tx('الملف', 'Profile')) + `<div class="pleft">
       <div class="pcard2 panel"><div class="notch"></div><div class="pav">${esc(nm[0] || 'V')}</div><div><b>${esc(nm)}</b><span class="bdg r">${lv >= 25 ? tx('أسطورة الشوارع', 'Street legend') : lv >= 10 ? tx('متسابق شوارع', 'Street racer') : tx('مبتدئ', 'Rookie')}</span><small>${esc(em)}</small><small>${tx('سائق منذ', 'Driver since')} ${since.toLocaleDateString(LANG === 'ar' ? 'ar-SA' : 'en-GB', { month: 'long', year: 'numeric' })}</small></div>
-        <div class="prow"><button class="btn o sm" id="pfRen">${ic('edit')} ${tx('تعديل الاسم', 'Edit name')}</button>${!SAVE.account || SAVE.account.guest ? `<button class="btn y sm" id="pfG">G ${tx('سجّل بقوقل', 'Sign in with Google')}</button><button class="btn o sm" id="pfE">${tx('سجّل بالإيميل', 'Sign up with email')}</button>${PK.ok() ? `<button class="btn o sm" id="pfPK">${tx('بصمة الوجه', 'Face ID')}</button>` : ''}` : `<button class="btn o sm" id="pfOut">${ic('out')} ${tx('تسجيل الخروج', 'Log out')}</button>`}</div>${!SAVE.account || SAVE.account.guest ? `<small style="display:block;margin-top:calc(.8*var(--s));color:var(--mut);font:600 calc(1.5*var(--s))/1.4 var(--fa)">${tx('أنت تلعب كضيف: سجّل عشان ما يروح تقدمك وتقدر تدخل من أي جوال', 'You are a guest: sign in so your progress is kept on any phone')}</small>` : ''}<div class="brk"></div></div>
+        <div class="prow"><button class="btn o sm" id="pfRen">${ic('edit')} ${tx('تعديل الاسم', 'Edit name')}</button><button class="btn o sm" id="pfPw">🔐 ${UI.wpwLabel()}</button>${!SAVE.account || SAVE.account.guest ? `<button class="btn y sm" id="pfG">G ${tx('سجّل بقوقل', 'Sign in with Google')}</button><button class="btn o sm" id="pfE">${tx('سجّل بالإيميل', 'Sign up with email')}</button>${PK.ok() ? `<button class="btn o sm" id="pfPK">${tx('بصمة الوجه', 'Face ID')}</button>` : ''}` : `<button class="btn o sm" id="pfOut">${ic('out')} ${tx('تسجيل الخروج', 'Log out')}</button>`}</div>${!SAVE.account || SAVE.account.guest ? `<small style="display:block;margin-top:calc(.8*var(--s));color:var(--mut);font:600 calc(1.5*var(--s))/1.4 var(--fa)">${tx('أنت تلعب كضيف: سجّل عشان ما يروح تقدمك وتقدر تدخل من أي جوال', 'You are a guest: sign in so your progress is kept on any phone')}</small>` : ''}<div class="brk"></div></div>
       <div class="mlv panel"><div class="notch"></div><div class="hexb">${lv}</div><div><small>${tx('مستوى اللاعب', 'Player level')}</small><b>${tx('المستوى', 'Level')} ${lv}</b><em>${fmt(xp - a)} / ${fmt(b - a)}</em><div class="pb y"><i style="width:${(xp - a) / (b - a) * 100}%"></i></div></div></div>
       <div class="mlv panel"><div class="notch"></div><div class="hexb t">${mech.lv}</div><div><small>${tx('مستوى الميكانيكي', 'Mechanic level')}</small><b>${tx('المستوى', 'Level')} ${mech.lv}</b><em>${fmt(mech.xp)} / ${fmt(mech.next)}</em><div class="pb"><i style="width:${mech.pct}%"></i></div></div></div>
       <div class="ptype panel"><div class="notch"></div><small>${tx('نقاط الدرفت حسب النمط', 'Points by style')}</small><div class="pbar">${Object.entries(byType).map(([k, v], i) => `<i style="width:${v / tot * 100}%;background:${['#2fd6b8', '#37e07a', '#e2384d', '#f3e40c'][i]}"></i>`).join('')}</div>
@@ -16912,6 +17042,7 @@ const SCR = {
       <div class="pbtns"><button class="btn o" data-go="missions">${tx('المهام', 'Missions')}</button><span class="sp"></span><button class="btn o" data-go="ach">${tx('الإنجازات', 'Achievements')}</button></div>`);
     $('pfRen').onclick = () => UI.nameDialog(() => { if (Net.ok) Net.req('rename', { name: SAVE.name }).catch(() => { }); this.re(); });
     if ($('pfG')) $('pfG').onclick = () => GOOG.start();
+    if ($('pfPw')) $('pfPw').onclick = () => UI.wpwFlow(false);
     if ($('pfE')) $('pfE').onclick = () => UI.emailDialog('signup');
     if ($('pfPK')) $('pfPK').onclick = async () => { $('pfPK').disabled = true; const r = await PK.create(); PK.say(r, () => this.re()); };
     if ($('pfOut')) $('pfOut').onclick = async () => { if (SAVE.acc) await ACC.push(true); SAVE.account = null; SAVE.acc = null; persist(); $('scr').classList.remove('on'); this.cur = null; Game.mode = 'boot'; UI.authStep(); };
@@ -17476,6 +17607,7 @@ Object.assign(SCR, {
   UI.start();
   if (gr) setTimeout(() => UI.toast({ ok: tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account'), new: tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), off: tx('ما قدرت أوصل للنت، جرب الدخول بقوقل مرة ثانية', 'No internet, try Google sign-in again'), bad: tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), cancel: tx('ألغيت الدخول بقوقل', 'Google sign-in cancelled'), wait: tx('لحظة… نربط حساب قوقل', 'One moment… linking your Google account') }[gr], 4000), 900);
   if (gr === 'mail') setTimeout(() => UI.mailBridge(), 700);
+  if (SAVE.wpw) setTimeout(() => UI.wpwPublish(), 9000);
   // no internet: tell the player once (again each time the connection drops)
   (() => {
     let said = false;
@@ -17583,7 +17715,7 @@ const DEBRIS = {
     if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261222214212', busy = false, lastChk = 0;
+  var MY = '20261223213000', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
