@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261223213000">
+<meta name="rpmx-build" content="20261226030500">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -15435,7 +15435,7 @@ const UI = {
   closeModal() { $('modal').classList.remove('on'); },
   // ---------------- boot flow ----------------
   // the game is closed while it is being worked on; the developer opens it on his phone with an 8-digit code
-  LOCKED: true, LOCK_H: 'fc2d0ff544ef51520dd2ccf9060fa3aa7483386b30c3ebb07f5d5eeeedfc0b3c',
+  LOCKED: false, LOCK_H: 'fc2d0ff544ef51520dd2ccf9060fa3aa7483386b30c3ebb07f5d5eeeedfc0b3c',
   lockStep() {
     let L = $('sLock'); if (!L) { L = document.createElement('div'); L.className = 'layer'; L.id = 'sLock'; document.body.appendChild(L); }
     L.innerHTML = `<div class="wbg" style="background-image:url('${this.bgPick()}')"></div><div class="wcard lockc"><div class="lkic">🔒</div><b>${tx('اللعبة مقفلة حالياً', 'The game is closed for now')}</b><p>${tx('نجهّز لكم تحديث جديد… تعال بعدين إن شاء الله', 'A new update is on the way… come back later')}</p>
@@ -17702,7 +17702,7 @@ const DEBRIS = {
   if (!('serviceWorker' in navigator)) return;
   var h = location.hostname; if (location.protocol !== 'https:' && h !== 'localhost' && h !== '127.0.0.1') return;
   // a newer version of the game came down while the saved one was opening: refresh as soon as the player is on the main menu (never mid-drive)
-  var pending = false;
+  var pending = false, cd = null;
   // drop the saved copy and open the newest game straight from the site
   function fresh() {
     var go = function () { location.replace(location.pathname + '?u=' + Date.now()); };
@@ -17711,11 +17711,14 @@ const DEBRIS = {
   }
   function tryRefresh() {
     if (!pending) return; var m = document.getElementById('menu');
-    // update straight away (any screen), only not in the middle of a drive: then it waits until the drive ends
-    if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); }
+    // update straight away on any screen; in the middle of a drive the player gets a short countdown, then it updates too
+    if (!(window.Game && Game.mode === 'drive')) { pending = false; try { UI.toast('تحديث جديد للعبة…', 1500); } catch (e) { } setTimeout(fresh, 900); return; }
+    if (cd) return; var n = 8;
+    cd = setInterval(function () { try { UI.toast('🔄 نزل تحديث جديد للعبة — بيتحدث بعد ' + n + ' ثواني', 1100); } catch (e) { }
+      if (--n < 0) { clearInterval(cd); pending = false; fresh(); } }, 1000);
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261223213000', busy = false, lastChk = 0;
+  var MY = '20261226030500', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
@@ -17750,7 +17753,7 @@ const DEBRIS = {
   // version label on the main menu; tapping it pulls the newest game straight from the site
   function verTag() {
     var m = document.getElementById('menu'); if (!m) return setTimeout(verTag, 500);
-    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ٢ ديسمبر الساعة ١:٣٣ ص';
+    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ٢٦ ديسمبر';
     b.style.cssText = 'position:fixed;left:10px;bottom:6px;z-index:40;direction:rtl;font:600 11px/1.2 Changa,system-ui,sans-serif;color:rgba(255,255,255,.55);background:rgba(0,0,0,.35);padding:4px 8px;border-radius:6px';
     document.body.appendChild(b);
     setInterval(function () { b.style.display = m.classList.contains('on') ? '' : 'none'; }, 500);
