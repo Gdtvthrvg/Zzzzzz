@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261230195500">
+<meta name="rpmx-build" content="20261230203000">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -11859,7 +11859,7 @@ const PCACHE = {
 };
 // quietly save the rest of the game on the phone in the background; it steps aside whenever the game itself is loading something
 async function offlineSync() {
-  if (!PCACHE.ok || offlineSync.on) return; offlineSync.on = true;
+  if (!PCACHE.ok || offlineSync.on || window.RPMX_SAFE) return; offlineSync.on = true;
   try {
     try { await caches.delete('rpmx-packs'); } catch (e) { }
     const PK = await getPack(); if (!PK || !PK.mparts) return;
@@ -11922,6 +11922,13 @@ function getPack(onProg) {
               const u = new Uint8Array(got); let o = 0; for (const x of ch) { u.set(x, o); o += x.length; } return u; } catch (e) { return null; } })();
             const F = await mfull[P.f]; if (!F) delete mfull[P.f]; return F ? F.subarray(P.off, P.off + P.len) : null; }
           const saved = await PCACHE.get(name, P.f); if (saved && saved.length === P.len) { onProg && onProg(.95); return saved; }
+          if (bg) {   // background copy: piece goes straight from the site into phone storage (nothing big held in memory)
+            if (window.RPMX_SAFE) return null;
+            const r = await fetch(P.f, { headers: { Range: 'bytes=' + P.off + '-' + (P.off + P.len - 1) } }).catch(() => null); if (!r || !r.ok) return null;
+            if (r.status !== 206 || +(r.headers.get('content-length') || P.len) !== P.len) { try { r.body && r.body.cancel(); } catch (e) { } return null; }
+            try { const c = await caches.open(PCACHE.N); await c.put(PCACHE.key(name, P.f), new Response(r.body, { headers: { 'content-type': 'application/octet-stream' } })); } catch (e) { }
+            return null;
+          }
           if (!bg) PCACHE.busy++;
           try {
             const r = await fetch(P.f, { headers: { Range: 'bytes=' + P.off + '-' + (P.off + P.len - 1) } }); if (!r.ok) return null;
@@ -15697,7 +15704,7 @@ const UI = {
   },
   // ---------------- menu ----------------
   enterMenu() {
-    if (!this._offT) { this._offT = 1; setTimeout(() => offlineSync(), 4000); window.addEventListener('online', () => setTimeout(() => offlineSync(), 2000));
+    if (!this._offT) { this._offT = 1; setTimeout(() => offlineSync(), 45000); window.addEventListener('online', () => setTimeout(() => offlineSync(), 2000));
       setTimeout(() => NameReg.ensure().finally(() => GIFTS.check()), 2500); setInterval(() => GIFTS.check(), 5 * 60000); }
     this.dailyRoll();
     Game.showGarageCar(SAVE.car);
@@ -17601,6 +17608,18 @@ Object.assign(SCR, {
   try { const cr = localStorage.getItem('rpmx_inDrive'); localStorage.removeItem('rpmx_inDrive');
     if (cr && SAVE.gfx && SAVE.gfx !== 'low') { const order = ['low', 'med', 'high', 'ultra']; SAVE.gfx = order[Math.max(0, order.indexOf(SAVE.gfx) - 1)]; persist(); setTimeout(() => UI.toast('خففنا الجرافيكس شوي عشان اللعبة ما تقفل على جوالك', 4000), 4000); } } catch (e) { }
   document.addEventListener('visibilitychange', () => { try { if (document.hidden) localStorage.removeItem('rpmx_inDrive'); else if (Game.mode === 'drive') localStorage.setItem('rpmx_inDrive', '1'); } catch (e) { } });
+  // the phone closed the game while it was starting or on the menu (out of memory, e.g. on a first install): next start is light
+  try { const bt = localStorage.getItem('rpmx_booting'); let n = +(localStorage.getItem('rpmx_crash') || 0);
+    if (bt) { n++; localStorage.setItem('rpmx_crash', String(n)); }
+    if (n > 0) { window.RPMX_SAFE = true;
+      if (bt && SAVE.gfx !== 'low') { SAVE.gfx = n >= 2 ? 'low' : (['low', 'low', 'med', 'high'][['low', 'med', 'high', 'ultra'].indexOf(SAVE.gfx || 'high')] || 'low'); persist(); }
+      if (bt) setTimeout(() => UI.toast('خففنا اللعبة عشان تشتغل على جوالك بدون ما تقفل', 4500), 5000); }
+    localStorage.setItem('rpmx_booting', '1');
+    const ok = () => { try { localStorage.removeItem('rpmx_booting'); } catch (e) { } };
+    setTimeout(ok, 40000); window.addEventListener('pagehide', ok);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) ok(); });
+    setTimeout(() => { try { localStorage.removeItem('rpmx_crash'); } catch (e) { } }, 240000);   // four calm minutes: back to normal next time
+  } catch (e) { }
   Game.init();
   Game.renderer.toneMappingExposure = SAVE.settings.exposure || 1;
   // refresh-rate estimate
@@ -17721,7 +17740,7 @@ const DEBRIS = {
       if (--n < 0) { clearInterval(cd); pending = false; fresh(); } }, 1000);
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261230195500', busy = false, lastChk = 0;
+  var MY = '20261230203000', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
