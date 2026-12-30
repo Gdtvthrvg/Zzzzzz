@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261226030500">
+<meta name="rpmx-build" content="20261230195500">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -9352,7 +9352,7 @@ ar: {
   close: 'إغلاق', login: 'تسجيل الدخول', signup: 'إنشاء حساب', welcomeBack: 'مرحبًا بعودتك', loginSub: 'سجّل الدخول لتكمل من حيث توقفت.',
   createTitle: 'حساب جديد', createSub: 'أنشئ حسابك وابدأ مشوارك في الهجولة.',
   email: 'البريد الإلكتروني', password: 'كلمة المرور', passPh: 'كلمة مرورك', stay: 'ابقَ مسجّل الدخول', forgot: 'نسيت كلمة المرور؟', or: 'أو',
-  google: 'المتابعة عبر قوقل', apple: 'المتابعة عبر آبل', appleSoon: 'الدخول بحساب آبل يحتاج تفعيل من حساب مطوّر آبل — قريباً', guest: 'العب كزائر', newHere: 'جديد على الحلبة؟', makeAcc: 'أنشئ حسابًا', haveAcc: 'عندك حساب؟',
+  google: 'المتابعة عبر قوقل', apple: 'المتابعة عبر آبل', appleSoon: 'الدخول بحساب آبل يحتاج تفعيل من حساب مطوّر آبل — قريباً', guest: 'العب كضيف', newHere: 'جديد على الحلبة؟', makeAcc: 'أنشئ حسابًا', haveAcc: 'عندك حساب؟',
   errEmail: 'اكتب بريد إلكتروني صحيح', errPass: 'كلمة المرور لازم 6 أحرف أو أكثر', errNoAcc: 'ما لقينا حساب بهذا البريد على هذا الجهاز', errWrong: 'كلمة المرور غلط', errExists: 'فيه حساب بهذا البريد، سجّل دخول',
   forgotMsg: 'الحسابات محفوظة على جهازك. إذا نسيت كلمة المرور أنشئ حساب جديد أو العب كزائر.', googleSoon: 'الدخول بقوقل يتفعّل أول ما ينحط معرّف قوقل للعبة — قريباً',
   loading: 'جارِ التحميل', tip: 'نصيحة', prepDriver: 'لنعد سائقك',
@@ -15647,8 +15647,11 @@ const UI = {
       <input id="eEm" type="email" autocomplete="email" placeholder="${tx('البريد الإلكتروني', 'Email')}" style="width:100%;direction:ltr;text-align:center;font-size:16px;padding:12px;margin:6px 0;background:#0b0b0e;border:1px solid var(--line2);color:#fff">
       <input id="ePw" type="password" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}" placeholder="${tx('كلمة السر (٦ أحرف أو أكثر)', 'Password (6+ characters)')}" style="width:100%;direction:ltr;text-align:center;font-size:16px;padding:12px;margin:6px 0;background:#0b0b0e;border:1px solid var(--line2);color:#fff">
       <div id="eErr" style="min-height:1.5em;color:#ff6b6b;font:700 calc(1.8*var(--s))/1.5 var(--fa);text-align:center"></div>
-      <div style="display:flex;gap:8px"><button class="btn y" id="eGo" style="flex:1">${mode === 'signup' ? tx('سجّل', 'Sign up') : tx('دخول', 'Log in')}</button><button class="btn o" id="eSw" style="flex:1">${mode === 'signup' ? tx('عندي حساب', 'I have an account') : tx('حساب جديد', 'New account')}</button></div>`, 60);
+      <div style="display:flex;gap:8px"><button class="btn y" id="eGo" style="flex:1">${mode === 'signup' ? tx('سجّل', 'Sign up') : tx('دخول', 'Log in')}</button><button class="btn o" id="eSw" style="flex:1">${mode === 'signup' ? tx('عندي حساب', 'I have an account') : tx('حساب جديد', 'New account')}</button></div>
+      <button class="btn o" id="eGuest" style="width:100%;margin-top:8px">${tx('العب كضيف', 'Play as guest')} 👤</button>`, 60);
     $('eSw').onclick = () => this.emailDialog(mode === 'signup' ? 'login' : 'signup');
+    // keep playing without an account (progress stays on this phone)
+    $('eGuest').onclick = () => { if (!SAVE.account) { SAVE.account = { email: 'guest', guest: true }; persist(); } this.closeModal(); this.toast(tx('تلعب كضيف — تقدمك محفوظ في هذا الجوال', 'Playing as guest — progress kept on this phone'), 2500); };
     $('eGo').onclick = async () => {
       const em = $('eEm').value.trim().toLowerCase(), pw = $('ePw').value, er = $('eErr'), b = $('eGo');
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return er.textContent = t('errEmail');
@@ -17718,7 +17721,7 @@ const DEBRIS = {
       if (--n < 0) { clearInterval(cd); pending = false; fresh(); } }, 1000);
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261226030500', busy = false, lastChk = 0;
+  var MY = '20261230195500', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
@@ -17753,7 +17756,7 @@ const DEBRIS = {
   // version label on the main menu; tapping it pulls the newest game straight from the site
   function verTag() {
     var m = document.getElementById('menu'); if (!m) return setTimeout(verTag, 500);
-    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ٢٦ ديسمبر';
+    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ٣٠ ديسمبر';
     b.style.cssText = 'position:fixed;left:10px;bottom:6px;z-index:40;direction:rtl;font:600 11px/1.2 Changa,system-ui,sans-serif;color:rgba(255,255,255,.55);background:rgba(0,0,0,.35);padding:4px 8px;border-radius:6px';
     document.body.appendChild(b);
     setInterval(function () { b.style.display = m.classList.contains('on') ? '' : 'none'; }, 500);
