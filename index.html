@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta name="rpmx-build" content="20261231235500">
+<meta name="rpmx-build" content="20261231235900">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -928,7 +928,7 @@ html.rot90 #gl,html.rot90 #rainOv{width:var(--rh)!important;height:var(--rw)!imp
 html.rot90 #rot{display:none!important}
 html.rot90 .modal .panel{max-width:calc(var(--rh)*.92);max-height:calc(var(--rw)*.92)}
 html.rot90 .clolist{max-height:calc(var(--rw)*.62)}
-html.rot90 #moreRow{max-width:calc(var(--rh) - 30*var(--s))}
+html.rot90 #moreRow{max-width:calc(var(--rh) - 30*var(--s))} html.rot90 .toast{max-width:calc(var(--rh)*.8)}
 
 /* the tyre panel when you walk up to a wheel (نسّم / عبّ) */
 #tyreBox{position:fixed;left:50%;top:calc(16*var(--s));transform:translateX(-50%);pointer-events:auto;background:rgba(20,20,24,.82);border:1px solid rgba(255,255,255,.18);border-radius:calc(2*var(--s));padding:calc(1.2*var(--s)) calc(1.6*var(--s));display:none;z-index:60;text-align:center;color:#fff}
@@ -943,21 +943,6 @@ html.rot90 #moreRow{max-width:calc(var(--rh) - 30*var(--s))}
 <canvas id="gl"></canvas>
 <div class="vig" id="vig"></div>
 <div class="foot" id="foot">v2.0.0 · © 2026 RPMX</div>
-<div id="bootMsg" style="position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:16px 24px;direction:rtl;background:#09090b;color:#fff;font:600 16px/1.7 Changa,system-ui,sans-serif">
-  <div style="font:italic 900 40px/1 system-ui,sans-serif;direction:ltr">RPM<span style="color:#ffd400">X</span></div>
-  <div id="bootTxt">جاري تحميل اللعبة…</div>
-  <button id="bootBtn" style="display:none;background:#ffd400;color:#111;border:0;border-radius:999px;padding:10px 28px;font:800 17px Changa,system-ui,sans-serif">حاول مرة ثانية</button>
-</div>
-<script>
-// the player always sees something while the game opens, and a clear message with a retry button if it cannot open
-window.RPMX_BOOT = { done: false,
-  ok: function () { this.done = true; clearTimeout(this.t); var b = document.getElementById('bootMsg'); if (b) b.remove(); },
-  say: function (m) { if (this.done) return; document.getElementById('bootTxt').textContent = m; document.getElementById('bootBtn').style.display = ''; },
-  fail: function (e) { clearTimeout(this.t); try { console.error(e); } catch (x) { }
-    this.say(/webgl/i.test(String(e && e.message || e)) ? 'جوالك ما قدر يشغّل رسومات اللعبة. اقفل الصفحات والتطبيقات المفتوحة وحاول مرة ثانية، أو افتح الرابط في متصفح ثاني.' : 'ما قدرت اللعبة تفتح. تأكد من النت وحاول مرة ثانية.'); } };
-document.getElementById('bootBtn').onclick = function () { location.replace(location.pathname + '?u=' + Date.now()); };
-RPMX_BOOT.t = setTimeout(function () { RPMX_BOOT.say('التحميل طوّل. إذا نتك ضعيف انتظر شوي، أو حاول مرة ثانية.'); }, 25000);
-</script>
 
 <!-- setup: language -->
 <div class="layer center dim" id="sLang">
@@ -9616,11 +9601,7 @@ async function restoreBackup() {
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
   let has = false; try { has = !!localStorage.getItem(SAVE_KEY); } catch (e) { }
   if (has) return false;
-  // a phone whose storage never answers must not hold the game on a black screen: go on after 2.5 s, and if the saved copy shows up later bring it back
-  const q = IDB.get(); let late = false;
-  const b = await Promise.race([q, new Promise(r => setTimeout(() => { late = true; r(null); }, 2500))]);
-  if (!b && late) q.then(x => { if (!x || Game.mode === 'drive') return; try { _applySave(JSON.parse(x)); _persist0(); location.reload(); } catch (e) { } });
-  if (!b) return false;
+  const b = await IDB.get(); if (!b) return false;
   try { SAVE = Object.assign(DEFAULT_SAVE(), JSON.parse(b)); SAVE.settings = Object.assign(DEFAULT_SAVE().settings, SAVE.settings || {}); SAVE.stats = Object.assign(DEFAULT_SAVE().stats, SAVE.stats || {}); _persist0(); return true; } catch (e) { return false; }
 }
 // cloud copy on the player's own account (private to them) when the game runs inside its claude.ai page,
@@ -14982,8 +14963,7 @@ const Game = {
   keys: {},
   init() {
     const canvas = $('gl');
-    try { this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false }); }
-    catch (e) { this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false }); }   // weak phone: try again with the light setup
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
     const r = this.renderer;
     r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.0;
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -17617,6 +17597,45 @@ Object.assign(SCR, {
   funEnd() { if (Game.gCar) { Game.showGarageCar(SAVE.car); } this.fF = null; this.stack = []; this.cur = null; this.open('fun'); },
 });
 
+// ===== always landscape =====
+// when the phone is held upright, or its rotation lock is on, the whole game is turned sideways so it still plays.
+// Taps, drags and sizes are translated, so the rest of the game sees a normal landscape screen.
+const ROT = (() => {
+  const own = (o, k) => { for (let p = o; p; p = Object.getPrototypeOf(p)) { const d = Object.getOwnPropertyDescriptor(p, k); if (d) return d; } return null; };
+  const dW = own(window, 'innerWidth'), dH = own(window, 'innerHeight');
+  const realW = () => dW && dW.get ? dW.get.call(window) : document.documentElement.clientWidth;
+  const realH = () => dH && dH.get ? dH.get.call(window) : document.documentElement.clientHeight;
+  const touch = ('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0;
+  const R = { on: false, W: 0 };
+  const want = () => touch && realH() > realW() && realW() <= 900;
+  const apply = () => {
+    const on = want(), w = realW(), h = realH();
+    R.W = w; const H = document.documentElement;
+    H.style.setProperty('--rw', w + 'px'); H.style.setProperty('--rh', h + 'px');
+    if (on !== R.on) { R.on = on; H.classList.toggle('rot90', on); window.scrollTo(0, 0); }
+  };
+  try {
+    // sizes: the game asks the window how big it is; turned sideways the two sides swap
+    Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => R.on ? realH() : realW() });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => R.on ? realW() : realH() });
+    // finger / mouse positions: screen point -> point on the turned page
+    const fix = proto => { if (!proto) return; const dx = own(proto, 'clientX'), dy = own(proto, 'clientY'); if (!dx || !dy || !dx.get || !dy.get) return;
+      Object.defineProperty(proto, 'clientX', { configurable: true, enumerable: true, get() { return R.on ? dy.get.call(this) : dx.get.call(this); } });
+      Object.defineProperty(proto, 'clientY', { configurable: true, enumerable: true, get() { return R.on ? R.W - dx.get.call(this) : dy.get.call(this); } }); };
+    fix(window.MouseEvent && MouseEvent.prototype); fix(window.Touch && Touch.prototype);
+    // where things are on the page, in the same turned frame
+    const gbr = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () { const r = gbr.call(this); if (!R.on) return r;
+      const x = r.top, y = R.W - r.right, w = r.height, h = r.width;
+      return { x, y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h, toJSON() { return this; } }; };
+  } catch (e) { }
+  apply();
+  const again = () => { apply(); try { Game.resize(); } catch (e) { } };
+  window.addEventListener('resize', apply, true);
+  window.addEventListener('orientationchange', () => { setTimeout(again, 120); setTimeout(again, 500); });
+  if (window.visualViewport) visualViewport.addEventListener('resize', () => setTimeout(again, 60));
+  return R;
+})();
 // ===== boot =====
 (async function boot() {
   loadSave();
@@ -17645,8 +17664,8 @@ Object.assign(SCR, {
   // refresh-rate estimate
   { let n = 0, t0 = 0; const f = ts => { if (!t0) t0 = ts; if (++n < 40) requestAnimationFrame(f); else UI.hz = Math.round(1000 / ((ts - t0) / 39) / 10) * 10; }; requestAnimationFrame(f); }
   Game.buildWorld();
-  let gr = null; try { gr = await Promise.race([GOOG.catchBack(), new Promise(r => setTimeout(() => r('off'), 15000))]); } catch (e) { gr = 'bad'; }
-  UI.start(); RPMX_BOOT.ok();
+  let gr = null; try { gr = await GOOG.catchBack(); } catch (e) { gr = 'bad'; }
+  UI.start();
   if (gr) setTimeout(() => UI.toast({ ok: tx('رجع تقدمك من حساب قوقل', 'Your progress is back from your Google account'), new: tx('انحفظ تقدمك في حساب قوقل', 'Your progress is now saved to your Google account'), off: tx('ما قدرت أوصل للنت، جرب الدخول بقوقل مرة ثانية', 'No internet, try Google sign-in again'), bad: tx('تعذر الدخول بقوقل، جرب مرة ثانية', 'Google sign-in failed, try again'), cancel: tx('ألغيت الدخول بقوقل', 'Google sign-in cancelled'), wait: tx('لحظة… نربط حساب قوقل', 'One moment… linking your Google account') }[gr], 4000), 900);
   if (gr === 'mail') setTimeout(() => UI.mailBridge(), 700);
   if (SAVE.wpw) setTimeout(() => UI.wpwPublish(), 9000);
@@ -17694,7 +17713,7 @@ Object.assign(SCR, {
     window.addEventListener('pageshow', () => setTimeout(heal, 300));
     setInterval(heal, 2000);
   })();
-})().catch(e => RPMX_BOOT.fail(e));
+})();
 
 // main menu: drag on empty space to turn the car and see it from the front and the back
 (() => {
@@ -17760,7 +17779,7 @@ const DEBRIS = {
       if (--n < 0) { clearInterval(cd); pending = false; fresh(); } }, 1000);
   }
   // the game asks the site by itself whether a newer version was uploaded: when it opens, when it comes back on screen, and every two minutes
-  var MY = '20261231235500', busy = false, lastChk = 0;
+  var MY = '20261231235900', busy = false, lastChk = 0;
   function check() {
     if (busy || pending || Date.now() - lastChk < 20000 || document.hidden) return; busy = true; lastChk = Date.now();
     fetch(location.pathname + '?chk=' + Date.now(), { cache: 'no-cache' }).then(function (r) {
@@ -17795,7 +17814,7 @@ const DEBRIS = {
   // version label on the main menu; tapping it pulls the newest game straight from the site
   function verTag() {
     var m = document.getElementById('menu'); if (!m) return setTimeout(verTag, 500);
-    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ٣٠ ديسمبر';
+    var b = document.createElement('div'); b.id = 'verTag'; b.textContent = 'إصدار ٣١ ديسمبر';
     b.style.cssText = 'position:fixed;left:10px;bottom:6px;z-index:40;direction:rtl;font:600 11px/1.2 Changa,system-ui,sans-serif;color:rgba(255,255,255,.55);background:rgba(0,0,0,.35);padding:4px 8px;border-radius:6px';
     document.body.appendChild(b);
     setInterval(function () { b.style.display = m.classList.contains('on') ? '' : 'none'; }, 500);
